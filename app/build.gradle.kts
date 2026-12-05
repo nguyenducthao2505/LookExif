@@ -11,8 +11,19 @@ android {
         applicationId = "com.looknote.exif"
         minSdk = 26
         targetSdk = 34
-        versionCode = 33
-        versionName = "1.28"
+        versionCode = 34
+        versionName = "1.29"
+        // chỉ chip 64-bit (máy đời mới) để APK nhẹ hơn
+        ndk { abiFilters += "arm64-v8a" }
+        externalNativeBuild { cmake { cppFlags += "-std=c++17" } }
+    }
+
+    // LibRaw (giải mã RAW) biên dịch bằng NDK; mã nguồn được workflow tải về app/src/main/cpp/libraw
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+            version = "3.22.1"
+        }
     }
 
     buildTypes {
@@ -25,7 +36,7 @@ android {
 
     // mô hình AI phân lớp da phải để nguyên (không nén) mới đọc được
     androidResources {
-        noCompress += "tflite"
+        noCompress += listOf("tflite", "onnx", "ort")
     }
 
     packaging {
@@ -54,4 +65,6 @@ dependencies {
     implementation("com.google.mlkit:segmentation-selfie:16.0.0-beta6")
     // Phân lớp da mặt / da người / tóc / áo (MediaPipe, offline; mô hình tải về lúc build)
     implementation("com.google.mediapipe:tasks-vision:0.10.14")
+    // Chạy mô hình AI mã nguồn mở (giảm nhiễu, xóa vật thể, tách chủ thể, SAM, độ sâu) — mô hình tải khi dùng lần đầu
+    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.20.0")
 }
