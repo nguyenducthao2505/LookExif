@@ -33,7 +33,7 @@ object Beauty {
         return c
     }
 
-    /** Khung làm việc: đọc Lab của vùng [x0..x1]×[y0..y1], chỉnh bằng [f], rồi ghi lại theo trọng số. */
+    /** Khung làm việc: đọc Lab của một vùng chữ nhật, chỉnh, rồi ghi lại theo trọng số. */
     private class Patch(val px: IntArray, val w: Int, val h: Int, x0: Int, y0: Int, x1: Int, y1: Int) {
         val bx = x0.coerceIn(0, w - 1); val by = y0.coerceIn(0, h - 1)
         val bw = x1.coerceIn(0, w - 1) - bx + 1; val bh = y1.coerceIn(0, h - 1) - by + 1
