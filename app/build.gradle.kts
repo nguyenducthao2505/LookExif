@@ -11,8 +11,8 @@ android {
         applicationId = "com.looknote.exif"
         minSdk = 26
         targetSdk = 34
-        versionCode = 37
-        versionName = "1.32"
+        versionCode = 38
+        versionName = "1.33"
         // chỉ chip 64-bit (máy đời mới) để APK nhẹ hơn
         ndk { abiFilters += "arm64-v8a" }
         externalNativeBuild { cmake { cppFlags += "-std=c++17" } }
