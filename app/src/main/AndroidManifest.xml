@@ -3,6 +3,8 @@
 
     <!-- Đọc ảnh trong máy để hiện thư viện (Android 13 trở lên / Android 12 trở xuống) -->
     <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
+    <!-- Tải mô hình AI (một lần) -->
+    <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission
         android:name="android.permission.READ_EXTERNAL_STORAGE"
         android:maxSdkVersion="32" />
