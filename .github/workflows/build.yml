@@ -28,6 +28,33 @@ jobs:
             https://huggingface.co/litert-community/MediaPipe-ImageSegmenter-Selfie-Multiclass/resolve/main/selfie_multiclass_256x256.tflite
           ls -l app/src/main/assets
 
+      - name: Tải mô hình nhận dáng người (MediaPipe Pose)
+        run: |
+          curl -fL --retry 3 -o app/src/main/assets/pose_landmarker_full.task \
+            https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_full/float16/latest/pose_landmarker_full.task
+          ls -l app/src/main/assets
+
+      - name: Tải ảnh bầu trời thật (CC0, WordPress Photo Directory)
+        run: |
+          mkdir -p app/src/main/assets/skies
+          cd app/src/main/assets/skies
+          i=1
+          for u in \
+            https://pd.w.org/2025/10/78468eea26bc6c954.41141717.jpg \
+            https://pd.w.org/2022/08/9496305e34c2e7e92.72627996.jpeg \
+            https://pd.w.org/2024/10/704670992407ebff7.13426527.jpg \
+            https://pd.w.org/2025/08/335688cc22beec515.19040640.jpg \
+            https://pd.w.org/2026/04/4469e061ebdaa9d1.49315461-rotated.jpeg \
+            https://pd.w.org/2026/04/74069ee52c02093a3.64701300.jpeg ; do
+            curl -fL --retry 3 -o raw$i.jpg "$u"
+            i=$((i+1))
+          done
+          command -v convert >/dev/null || (sudo apt-get update -qq && sudo apt-get install -y -qq imagemagick)
+          for k in 1 2 3 4 5 6; do
+            convert raw$k.jpg -auto-orient -resize '1800x1800>' -strip -quality 85 sky$k.jpg && rm raw$k.jpg || mv raw$k.jpg sky$k.jpg
+          done
+          ls -l
+
       - name: Tải mã nguồn LibRaw (giải mã RAW)
         run: |
           cd app/src/main/cpp
