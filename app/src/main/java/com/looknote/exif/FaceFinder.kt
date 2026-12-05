@@ -8,6 +8,7 @@ import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.face.Face
 import com.google.mlkit.vision.face.FaceDetection
 import com.google.mlkit.vision.face.FaceDetectorOptions
+import com.google.mlkit.vision.face.FaceContour
 import com.google.mlkit.vision.face.FaceLandmark
 import kotlin.math.abs
 
@@ -25,6 +26,7 @@ object FaceFinder {
             .setPerformanceMode(if (fast) FaceDetectorOptions.PERFORMANCE_MODE_FAST else FaceDetectorOptions.PERFORMANCE_MODE_ACCURATE)
             .setLandmarkMode(FaceDetectorOptions.LANDMARK_MODE_ALL)
             .setClassificationMode(FaceDetectorOptions.CLASSIFICATION_MODE_ALL)
+            .setContourMode(if (fast) FaceDetectorOptions.CONTOUR_MODE_NONE else FaceDetectorOptions.CONTOUR_MODE_ALL)
             .setMinFaceSize(0.05f)
             .build()
         val det = FaceDetection.getClient(opts)
@@ -74,7 +76,16 @@ object FaceFinder {
             ex += Ellipse(cx, t + h * 0.8f, w * 0.22f, w * 0.12f)
         }
         ex += Ellipse(nose.x, nose.y, w * 0.12f, w * 0.06f)              // chân mũi
-        return FaceRegion(l, t, l + w, t + h, ex, eyes, mouth)
+        // viền trong môi: mép dưới môi trên + mép trên môi dưới (đi ngược) = vùng hở miệng (răng)
+        val poly = try {
+            val up = f.getContour(FaceContour.UPPER_LIP_BOTTOM)?.points
+            val lo = f.getContour(FaceContour.LOWER_LIP_TOP)?.points
+            if (up != null && lo != null && up.size >= 3 && lo.size >= 3) {
+                val pts = up + lo.reversed()
+                FloatArray(pts.size * 2) { k -> if (k % 2 == 0) pts[k / 2].x else pts[k / 2].y }
+            } else null
+        } catch (t: Throwable) { null }
+        return FaceRegion(l, t, l + w, t + h, ex, eyes, mouth, poly)
     }
 
     /** Độ nét vùng mặt lớn nhất (hoặc giữa ảnh nếu không có mặt). */

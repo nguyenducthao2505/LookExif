@@ -26,7 +26,8 @@ object PostAi {
         val sx = 1f / w; val sy = 1f / h
         fun e(x: Ellipse) = Ellipse(x.cx * sx, x.cy * sy, x.rx * sx, x.ry * sy)
         return f.map { r ->
-            FaceRegion(r.left * sx, r.top * sy, r.right * sx, r.bottom * sy, r.exclude.map(::e), r.eyes.map(::e), r.mouth?.let(::e))
+            FaceRegion(r.left * sx, r.top * sy, r.right * sx, r.bottom * sy, r.exclude.map(::e), r.eyes.map(::e), r.mouth?.let(::e),
+                r.mouthPoly?.let { p -> FloatArray(p.size) { k -> p[k] * (if (k % 2 == 0) sx else sy) } })
         }
     }
 
@@ -47,7 +48,8 @@ object PostAi {
     fun apply(px: IntArray, w: Int, h: Int, o: AiOps, ctx: Ctx) {
         if (o.sky > 0) sky(px, w, h, o.sky, o.skyAmt / 100f, ctx)
         if (o.relight > 0 || o.relightBg > 0) relight(px, w, h, o, ctx)
-        if (o.faceLight > 0 || o.eyes > 0 || o.teeth > 0) face(px, w, h, o, ctx.faces)
+        if (o.faceLight > 0 || o.eyes > 0) face(px, w, h, o, ctx.faces)
+        if (o.teethOn) for (f in ctx.faces) teeth(px, w, h, o, f)
         if (o.slim > 0) slim(px, w, h, o.slim / 100f, ctx)
         if (o.faceSlim > 0) faceSlim(px, w, h, o.faceSlim / 100f, ctx.faces)
         if (o.poseOn) body(px, w, h, o, ctx)
@@ -125,7 +127,7 @@ object PostAi {
 
     fun face(px: IntArray, w: Int, h: Int, o: AiOps, faces: List<FaceRegion>) {
         if (faces.isEmpty()) return
-        val fl = o.faceLight / 100f; val ey = o.eyes / 100f; val te = o.teeth / 100f
+        val fl = o.faceLight / 100f; val ey = o.eyes / 100f
         for (f in faces) {
             // vùng làm việc: khung mặt nới rộng
             val x0 = ((f.left - f.width * 0.15f) * w).toInt().coerceIn(0, w - 1)
@@ -134,7 +136,6 @@ object PostAi {
             val y1 = ((f.bottom + f.height * 0.1f) * h).toInt().coerceIn(0, h - 1)
             val faceE = Ellipse((f.left + f.right) / 2, (f.top + f.bottom) / 2 + f.height * 0.05f, f.width * 0.62f, f.height * 0.66f)
             val eyes = f.eyes.map { Ellipse(it.cx, it.cy, it.rx * 1.1f, it.ry * 1.3f) }
-            val mouth = f.mouth?.let { Ellipse(it.cx, it.cy, it.rx * 0.8f, it.ry * 0.7f) }
             for (y in y0..y1) {
                 val fy = (y + 0.5f) / h
                 for (x in x0..x1) {
@@ -161,24 +162,104 @@ object PostAi {
                         val k = 1f + ey * wt * (if (l > 0.25f) 0.30f else 0.45f)
                         r *= k; g *= k; b *= k; changed = true
                     }
-                    if (te > 0f && mouth != null) {
-                        val wt = ell(mouth, fx, fy)
-                        if (wt > 0f) {
-                            val l = 0.2126f * r + 0.7152f * g + 0.0722f * b
-                            val mx = max(r, max(g, b)); val mn = min(r, min(g, b))
-                            val sat = if (mx > 1e-4f) (mx - mn) / mx else 0f
-                            // răng: sáng, ít bão hòa, ngả vàng (không đụng môi đỏ đậm)
-                            if (l > 0.12f && sat < 0.45f && r >= b) {
-                                val t = te * wt * smooth((0.45f - sat) / 0.2f)
-                                r += (l - r) * t * 0.7f; g += (l - g) * t * 0.7f; b += (l - b) * t * 0.7f
-                                val k = 1f + t * 0.18f
-                                r *= k; g *= k; b *= k; changed = true
-                            }
-                        }
-                    }
                     if (changed) px[i] = pack(c ushr 24, r, g, b)
                 }
             }
+        }
+    }
+
+    // ================= Răng =================
+    private fun inPoly(p: FloatArray, x: Float, y: Float): Boolean {
+        var c = false; val n = p.size / 2; var j = n - 1
+        for (i in 0 until n) {
+            val xi = p[2 * i]; val yi = p[2 * i + 1]; val xj = p[2 * j]; val yj = p[2 * j + 1]
+            if ((yi > y) != (yj > y) && x < (xj - xi) * (y - yi) / (yj - yi + 1e-9f) + xi) c = !c
+            j = i
+        }
+        return c
+    }
+
+    /**
+     * Chỉnh răng: tách răng trong vùng hở miệng (viền trong môi của ML Kit, hoặc elip miệng) theo màu Lab —
+     * sáng, ít đỏ (loại lợi, môi, lưỡi), không quá đậm màu; rồi làm trắng, bớt ố vàng và làm đều màu.
+     */
+    fun teeth(px: IntArray, w: Int, h: Int, o: AiOps, f: FaceRegion) {
+        val fw = f.width * w
+        val poly = f.mouthPoly?.let { p -> FloatArray(p.size) { k -> p[k] * (if (k % 2 == 0) w else h) } }
+            ?: f.mouth?.let { m ->
+                FloatArray(32) { k -> val t = (k / 2) / 16f * 2f * Math.PI.toFloat()
+                    if (k % 2 == 0) (m.cx + m.rx * 0.85f * kotlin.math.cos(t)) * w else (m.cy + m.ry * 0.9f * kotlin.math.sin(t)) * h }
+            } ?: return
+        var x0 = Float.MAX_VALUE; var x1 = -1f; var y0 = Float.MAX_VALUE; var y1 = -1f
+        for (k in poly.indices step 2) { x0 = min(x0, poly[k]); x1 = max(x1, poly[k]); y0 = min(y0, poly[k + 1]); y1 = max(y1, poly[k + 1]) }
+        val pad = fw * 0.04f
+        val bx0 = (x0 - pad).toInt().coerceIn(0, w - 1); val bx1 = (x1 + pad).toInt().coerceIn(0, w - 1)
+        val by0 = (y0 - pad).toInt().coerceIn(0, h - 1); val by1 = (y1 + pad).toInt().coerceIn(0, h - 1)
+        val bw = bx1 - bx0 + 1; val bh = by1 - by0 + 1
+        if (bw < 6 || bh < 4) return
+        val n = bw * bh
+        val L = FloatArray(n); val A = FloatArray(n); val B = FloatArray(n)
+        val inside = FloatArray(n)
+        for (y in 0 until bh) for (x in 0 until bw) {
+            val i = y * bw + x; val c = px[(by0 + y) * w + bx0 + x]
+            val lab = LabMath.toLab(((c shr 16) and 255) / 255.0, ((c shr 8) and 255) / 255.0, (c and 255) / 255.0)
+            L[i] = lab[0].toFloat(); A[i] = lab[1].toFloat(); B[i] = lab[2].toFloat()
+            inside[i] = if (inPoly(poly, bx0 + x + 0.5f, by0 + y + 0.5f)) 1f else 0f
+        }
+        // nới vùng một chút (viền môi của ML Kit hơi sát) rồi làm mềm
+        val grow = max(1, (fw * 0.012f).toInt())
+        SkinRetouch.blur(inside, bw, bh, grow)
+        for (i in 0 until n) inside[i] = smooth(inside[i] / 0.35f)
+        // ngưỡng sáng theo chính ảnh: răng sáng hơn khoang miệng tối
+        val ls = ArrayList<Float>()
+        for (i in 0 until n) if (inside[i] > 0.5f && A[i] < 18f) ls += L[i]
+        if (ls.size < 20) return
+        ls.sort()
+        val lHi = ls[(ls.size * 0.8f).toInt().coerceAtMost(ls.size - 1)]
+        val lt = max(30f, lHi - 28f)
+        val m = FloatArray(n) { i ->
+            val chroma = kotlin.math.sqrt(A[i] * A[i] + B[i] * B[i])
+            inside[i] * smooth((L[i] - lt) / 12f) * smooth((20f - A[i]) / 9f) * smooth((45f - chroma) / 15f)
+        }
+        SkinRetouch.blur(m, bw, bh, 1)
+        val white = o.teeth / 100f; val yel = o.teethYellow / 100f; val even = o.teethEven / 100f
+        // trung bình có trọng số trong vùng răng (để làm đều màu)
+        var Lb: FloatArray? = null; var Ab: FloatArray? = null; var Bb: FloatArray? = null
+        if (even > 0f) {
+            val r = max(2, (fw * 0.025f).toInt())
+            val wl = FloatArray(n) { L[it] * m[it] }; val wa = FloatArray(n) { A[it] * m[it] }; val wb = FloatArray(n) { B[it] * m[it] }
+            val mw = m.copyOf()
+            SkinRetouch.blur(wl, bw, bh, r); SkinRetouch.blur(wa, bw, bh, r); SkinRetouch.blur(wb, bw, bh, r); SkinRetouch.blur(mw, bw, bh, r)
+            Lb = FloatArray(n) { if (mw[it] > 1e-3f) wl[it] / mw[it] else L[it] }
+            Ab = FloatArray(n) { if (mw[it] > 1e-3f) wa[it] / mw[it] else A[it] }
+            Bb = FloatArray(n) { if (mw[it] > 1e-3f) wb[it] / mw[it] else B[it] }
+        }
+        for (y in 0 until bh) for (x in 0 until bw) {
+            val i = y * bw + x
+            val k = m[i]
+            if (k < 0.01f) continue
+            var l = L[i]; var a = A[i]; var b = B[i]
+            if (Lb != null && Ab != null && Bb != null) {
+                // chỉ san phẳng vết ố, giữ khe giữa các răng (chênh sáng lớn)
+                val keep = smooth((abs(l - Lb[i]) - 6f) / 10f)
+                val t = even * 0.75f * (1f - keep)
+                l += (Lb[i] - l) * t; a += (Ab[i] - a) * even * 0.8f; b += (Bb[i] - b) * even * 0.8f
+            }
+            if (yel > 0f) {
+                // răng tự nhiên vẫn hơi ngà (b* ~ 4); bớt vàng và bớt đỏ nhẹ
+                if (b > 4f) b -= (b - 4f) * yel * 0.85f
+                if (a > 1f) a -= (a - 1f) * yel * 0.4f
+            }
+            if (white > 0f) {
+                // tăng sáng, giảm dần khi đã sáng để không thành trắng bệch
+                l += white * 16f * (1f - smooth((l - 78f) / 16f))
+                b -= white * 3f
+                l = min(l, 95f)
+            }
+            val rgb = LabMath.fromLab(l.toDouble(), a.toDouble(), b.toDouble())
+            val idx = (by0 + y) * w + bx0 + x; val c = px[idx]
+            fun ch(v: Double, sh: Int) = (((c shr sh) and 255) + (v * 255.0 - ((c shr sh) and 255)) * k).toInt().coerceIn(0, 255)
+            px[idx] = (c and -0x1000000) or (ch(rgb[0], 16) shl 16) or (ch(rgb[1], 8) shl 8) or ch(rgb[2], 0)
         }
     }
 

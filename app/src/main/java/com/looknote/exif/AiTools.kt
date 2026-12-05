@@ -33,6 +33,8 @@ data class AiOps(
     val relight: Int = 0, val relightBg: Int = 0, val relightWarm: Int = 0,
     /** Mặt & dáng: ánh sáng mặt, sáng mắt, trắng răng, thon gọn 0..100. */
     val faceLight: Int = 0, val eyes: Int = 0, val teeth: Int = 0, val slim: Int = 0,
+    /** Răng: bớt ố vàng, đều màu 0..100 (trắng răng là [teeth]). */
+    val teethYellow: Int = 0, val teethEven: Int = 0,
     /** Bóp mặt, thon bắp tay, eo, chân 0..100 (theo điểm khớp cơ thể). */
     val faceSlim: Int = 0, val arms: Int = 0, val waist: Int = 0, val legs: Int = 0,
     /** Chống quầng sáng ở mép chủ thể khi Relight / thay trời 0..100. */
@@ -43,12 +45,13 @@ data class AiOps(
     val restore: Int = 0
 ) {
     val poseOn get() = arms > 0 || waist > 0 || legs > 0
-    val postOn get() = relight > 0 || relightBg > 0 || faceLight > 0 || eyes > 0 || teeth > 0 || slim > 0 || sky > 0 || faceSlim > 0 || poseOn
-    val faceOn get() = faceLight > 0 || eyes > 0 || teeth > 0 || slim > 0 || faceSlim > 0
+    val postOn get() = relight > 0 || relightBg > 0 || faceLight > 0 || eyes > 0 || teeth > 0 || teethYellow > 0 || teethEven > 0 || slim > 0 || sky > 0 || faceSlim > 0 || poseOn
+    val teethOn get() = teeth > 0 || teethYellow > 0 || teethEven > 0
+    val faceOn get() = faceLight > 0 || eyes > 0 || teethOn || slim > 0 || faceSlim > 0
     val preOn get() = denoise > 0 || erases.isNotEmpty() || restore > 0
     val on get() = preOn || bokeh > 0 || postOn
     fun key() = "$denoise-${erases.size}-${erases.hashCode()}-$bokeh-$focusX-$focusY-$restore"
-    fun postKey() = "$relight-$relightBg-$relightWarm-$faceLight-$eyes-$teeth-$slim-$sky-$skyAmt-$faceSlim-$arms-$waist-$legs-$dehalo"
+    fun postKey() = "$relight-$relightBg-$relightWarm-$faceLight-$eyes-$teeth-$slim-$sky-$skyAmt-$faceSlim-$arms-$waist-$legs-$dehalo-$teethYellow-$teethEven"
 }
 
 /** Mask AI đã tính sẵn (chủ thể, SAM) ở độ phân giải bất kỳ. */

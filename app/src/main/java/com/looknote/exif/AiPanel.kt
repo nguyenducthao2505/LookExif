@@ -131,7 +131,6 @@ class AiPanel(private val host: AiHost) {
         v.addView(note("Theo khuôn mặt nhận diện được. Làm mịn da và xóa mụn nằm ở tab Cơ bản → Da."))
         slider("Ánh sáng mặt", ai.faceLight) { x -> host.setAiOps(host.aiOps().copy(faceLight = x), false) }
         slider("Sáng mắt", ai.eyes) { x -> host.setAiOps(host.aiOps().copy(eyes = x), false) }
-        slider("Trắng răng", ai.teeth) { x -> host.setAiOps(host.aiOps().copy(teeth = x), false) }
         slider("Bóp mặt (V-line)", ai.faceSlim) { x -> host.setAiOps(host.aiOps().copy(faceSlim = x), false) }
         slider("Thon bắp tay", ai.arms) { x -> host.setAiOps(host.aiOps().copy(arms = x), false) }
         slider("Thon eo", ai.waist) { x -> host.setAiOps(host.aiOps().copy(waist = x), false) }
@@ -139,6 +138,12 @@ class AiPanel(private val host: AiHost) {
         slider("Thon gọn toàn thân", ai.slim) { x -> host.setAiOps(host.aiOps().copy(slim = x), false) }
         v.addView(note("Tay, eo, chân dò theo 33 điểm khớp cơ thể (chỉ chỉnh phần thấy rõ). Nền sát người có thể hơi cong " +
             "nếu kéo quá 60% — nhìn đường thẳng (cửa, cột) phía sau để kiểm tra."))
+
+        v.addView(title("Răng"))
+        v.addView(note("Tự tách răng theo viền trong của môi và màu (loại lợi, môi, lưỡi). Chỉnh nhẹ 30–50% cho tự nhiên."))
+        slider("Trắng răng", ai.teeth) { x -> host.setAiOps(host.aiOps().copy(teeth = x), false) }
+        slider("Bớt ố vàng", ai.teethYellow) { x -> host.setAiOps(host.aiOps().copy(teethYellow = x), false) }
+        slider("Đều màu răng", ai.teethEven) { x -> host.setAiOps(host.aiOps().copy(teethEven = x), false) }
 
         v.addView(title("Thay bầu trời"))
         v.addView(note("Tự nhận vùng trời (nối với mép trên ảnh), thay bằng trời mới và hoà màu tiền cảnh theo."))

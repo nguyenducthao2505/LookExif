@@ -14,7 +14,9 @@ data class FaceRegion(
     val exclude: List<Ellipse>,
     /** Hai mắt và miệng (để làm sáng mắt, trắng răng). */
     val eyes: List<Ellipse> = emptyList(),
-    val mouth: Ellipse? = null
+    val mouth: Ellipse? = null,
+    /** Viền trong của môi (đa giác x, y nối tiếp) để tách răng chính xác; null nếu không có. */
+    val mouthPoly: FloatArray? = null
 ) {
     val width get() = right - left
     val height get() = bottom - top
