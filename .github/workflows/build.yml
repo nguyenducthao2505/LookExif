@@ -28,6 +28,14 @@ jobs:
             https://huggingface.co/litert-community/MediaPipe-ImageSegmenter-Selfie-Multiclass/resolve/main/selfie_multiclass_256x256.tflite
           ls -l app/src/main/assets
 
+      - name: Tải mã nguồn LibRaw (giải mã RAW)
+        run: |
+          cd app/src/main/cpp
+          git clone --depth 1 --branch 0.21.3 https://github.com/LibRaw/LibRaw.git libraw \
+            || git clone --depth 1 https://github.com/LibRaw/LibRaw.git libraw
+          { echo 'set(LIBRAW_SOURCES'; grep -oE 'src/[A-Za-z0-9_/]+\.cpp' libraw/Makefile.dist | sort -u | sed 's#^#  ${LR}/#'; echo ')'; } > libraw_sources.cmake
+          cat libraw_sources.cmake | head -5; wc -l libraw_sources.cmake
+
       - name: Build APK
         run: |
           echo "sdk.dir=$ANDROID_HOME" > local.properties
