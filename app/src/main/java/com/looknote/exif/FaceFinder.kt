@@ -85,7 +85,29 @@ object FaceFinder {
                 FloatArray(pts.size * 2) { k -> if (k % 2 == 0) pts[k / 2].x else pts[k / 2].y }
             } else null
         } catch (t: Throwable) { null }
-        return FaceRegion(l, t, l + w, t + h, ex, eyes, mouth, poly)
+        fun pts(type: Int): List<PointF>? = try { f.getContour(type)?.points?.takeIf { it.size >= 3 } } catch (t: Throwable) { null }
+        fun join(a: List<PointF>?, b: List<PointF>?): FloatArray? {
+            if (a == null || b == null) return null
+            val p = a + b.reversed()
+            return FloatArray(p.size * 2) { k -> if (k % 2 == 0) p[k / 2].x else p[k / 2].y }
+        }
+        fun ring(a: List<PointF>?): FloatArray? = a?.let { p -> FloatArray(p.size * 2) { k -> if (k % 2 == 0) p[k / 2].x else p[k / 2].y } }
+        val lips = join(pts(FaceContour.UPPER_LIP_TOP), pts(FaceContour.LOWER_LIP_BOTTOM))
+        val brows = listOfNotNull(join(pts(FaceContour.LEFT_EYEBROW_TOP), pts(FaceContour.LEFT_EYEBROW_BOTTOM)),
+            join(pts(FaceContour.RIGHT_EYEBROW_TOP), pts(FaceContour.RIGHT_EYEBROW_BOTTOM)))
+        val eyePolys = listOfNotNull(ring(pts(FaceContour.LEFT_EYE)), ring(pts(FaceContour.RIGHT_EYE)))
+        val cheeks = try {
+            val a = f.getContour(FaceContour.LEFT_CHEEK)?.points?.firstOrNull()
+            val b = f.getContour(FaceContour.RIGHT_CHEEK)?.points?.firstOrNull()
+            if (a != null && b != null) floatArrayOf(a.x, a.y, b.x, b.y) else null
+        } catch (t: Throwable) { null }
+        // mắt theo viền mắt (chính xác hơn điểm mốc) nếu có
+        val eyes2 = if (eyePolys.size == 2) eyePolys.map { p ->
+            var x0 = Float.MAX_VALUE; var x1 = -Float.MAX_VALUE; var y0 = Float.MAX_VALUE; var y1 = -Float.MAX_VALUE
+            for (k in p.indices step 2) { x0 = minOf(x0, p[k]); x1 = maxOf(x1, p[k]); y0 = minOf(y0, p[k + 1]); y1 = maxOf(y1, p[k + 1]) }
+            Ellipse((x0 + x1) / 2f, (y0 + y1) / 2f, (x1 - x0) / 2f * 1.05f, maxOf((y1 - y0) / 2f * 1.2f, w * 0.03f))
+        } else eyes
+        return FaceRegion(l, t, l + w, t + h, ex, eyes2, mouth, poly, lips, brows, eyePolys, cheeks)
     }
 
     /** Độ nét vùng mặt lớn nhất (hoặc giữa ảnh nếu không có mặt). */

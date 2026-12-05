@@ -17,7 +17,9 @@ object PostAi {
               /** Điểm khớp cơ thể (mỗi người 33 x 3, toạ độ 0..1). */
               val pose: List<FloatArray> = emptyList(),
               /** Ảnh trời thật đã chọn. */
-              val skyImg: SkyImg? = null)
+              val skyImg: SkyImg? = null,
+              /** Mask tóc và da (AI phân lớp) cho nhuộm tóc, xóa nếp nhăn. */
+              val hair: AiMask? = null, val skin: AiMask? = null)
 
     class SkyImg(val w: Int, val h: Int, val px: IntArray)
 
@@ -26,8 +28,9 @@ object PostAi {
         val sx = 1f / w; val sy = 1f / h
         fun e(x: Ellipse) = Ellipse(x.cx * sx, x.cy * sy, x.rx * sx, x.ry * sy)
         return f.map { r ->
+            fun pp(p: FloatArray) = FloatArray(p.size) { k -> p[k] * (if (k % 2 == 0) sx else sy) }
             FaceRegion(r.left * sx, r.top * sy, r.right * sx, r.bottom * sy, r.exclude.map(::e), r.eyes.map(::e), r.mouth?.let(::e),
-                r.mouthPoly?.let { p -> FloatArray(p.size) { k -> p[k] * (if (k % 2 == 0) sx else sy) } })
+                r.mouthPoly?.let(::pp), r.lips?.let(::pp), r.brows.map(::pp), r.eyePolys.map(::pp), r.cheeks?.let(::pp))
         }
     }
 
@@ -45,14 +48,74 @@ object PostAi {
 
     private fun at(m: AiMask?, fx: Float, fy: Float): Float = if (m == null) 0f else AiTools.sample(m, fx, fy)
 
-    fun apply(px: IntArray, w: Int, h: Int, o: AiOps, ctx: Ctx) {
-        if (o.sky > 0) sky(px, w, h, o.sky, o.skyAmt / 100f, ctx)
-        if (o.relight > 0 || o.relightBg > 0) relight(px, w, h, o, ctx)
-        if (o.faceLight > 0 || o.eyes > 0) face(px, w, h, o, ctx.faces)
-        if (o.teethOn) for (f in ctx.faces) teeth(px, w, h, o, f)
-        if (o.slim > 0) slim(px, w, h, o.slim / 100f, ctx)
-        if (o.faceSlim > 0) faceSlim(px, w, h, o.faceSlim / 100f, ctx.faces)
-        if (o.poseOn) body(px, w, h, o, ctx)
+    fun apply(px: IntArray, w: Int, h: Int, o: AiOps, ctx0: Ctx) {
+        val ctx = pick(ctx0, o)
+        lockTl.set(if (o.lock.isNotEmpty()) lockMask(o.lock, w, h) else null)
+        try {
+            if (o.sky > 0) sky(px, w, h, o.sky, o.skyAmt / 100f, ctx)
+            if (o.relight > 0 || o.relightBg > 0) relight(px, w, h, o, ctx)
+            if (o.hair > 0 || o.hairShine > 0) Beauty.hair(px, w, h, o, ctx)
+            if (o.wrinkle > 0) for (f in ctx.faces) Beauty.wrinkles(px, w, h, o.wrinkle / 100f, f, ctx.skin)
+            if (o.darkCircle > 0 || o.eyeBag > 0) for (f in ctx.faces) Beauty.underEyes(px, w, h, o.darkCircle / 100f, o.eyeBag / 100f, f)
+            if (o.faceLight > 0 || o.eyes > 0) face(px, w, h, o, ctx.faces)
+            if (o.teethOn) for (f in ctx.faces) teeth(px, w, h, o, f)
+            if (o.brow > 0) for (f in ctx.faces) Beauty.brows(px, w, h, o.brow / 100f, o.browColor, f)
+            if (o.blush > 0) for (f in ctx.faces) Beauty.blush(px, w, h, o.blush / 100f, o.blushColor, f)
+            if (o.lip > 0) for (f in ctx.faces) Beauty.lips(px, w, h, o.lip / 100f, o.lipColor, f)
+            // nắn hình sau cùng
+            if (o.slim > 0) slim(px, w, h, o.slim / 100f, ctx)
+            if (o.faceSlim > 0) faceSlim(px, w, h, o.faceSlim / 100f, ctx.faces)
+            if (o.eyeBig > 0) for (f in ctx.faces) eyesBig(px, w, h, o.eyeBig / 100f, f)
+            if (o.poseOn) body(px, w, h, o, ctx)
+            if (o.legLen > 0) for (p in ctx.pose) legLength(px, w, h, o.legLen / 100f, p, ctx.faces)
+        } finally { lockTl.remove() }
+    }
+
+    // ---------- chọn người áp dụng & vùng khóa nền ----------
+    private val lockTl = ThreadLocal<AiMask?>()
+
+    private fun lockMask(strokes: List<Stroke>, w: Int, h: Int): AiMask {
+        val sc = min(1f, 768f / max(w, h))
+        val lw = max(8, (w * sc).toInt()); val lh = max(8, (h * sc).toInt())
+        return AiMask(lw, lh, AiTools.strokesMask(strokes, lw, lh))
+    }
+
+    private fun poseCenter(p: FloatArray): FloatArray {
+        var x = 0f; var y = 0f; var n = 0
+        for (k in 0 until 33) if (p[k * 3 + 2] > 0.5f) { x += p[k * 3]; y += p[k * 3 + 1]; n++ }
+        return if (n == 0) floatArrayOf(-9f, -9f) else floatArrayOf(x / n, y / n)
+    }
+    private fun poseSize(p: FloatArray): Float {
+        var x0 = 9f; var x1 = -9f; var y0 = 9f; var y1 = -9f
+        for (k in 0 until 33) if (p[k * 3 + 2] > 0.5f) { x0 = min(x0, p[k * 3]); x1 = max(x1, p[k * 3]); y0 = min(y0, p[k * 3 + 1]); y1 = max(y1, p[k * 3 + 1]) }
+        return if (x1 < x0) 0f else (x1 - x0) * (y1 - y0)
+    }
+
+    /** Lọc khuôn mặt / dáng theo lựa chọn "Áp cho". */
+    private fun pick(c: Ctx, o: AiOps): Ctx {
+        if (o.target == 0) return c
+        val face: FaceRegion?; val pose: FloatArray?
+        if (o.target == 1) {
+            face = c.faces.maxByOrNull { it.width * it.height }
+            pose = face?.let { f -> c.pose.minByOrNull { p -> val q = poseCenter(p); val d = (q[0] - (f.left + f.right) / 2); d * d } }
+                ?: c.pose.maxByOrNull { poseSize(it) }
+        } else {
+            fun dist(f: FaceRegion): Float {
+                val inside = o.tx in f.left..f.right && o.ty in f.top..f.bottom
+                val dx = o.tx - (f.left + f.right) / 2; val dy = o.ty - (f.top + f.bottom) / 2
+                return if (inside) -1f else dx * dx + dy * dy
+            }
+            pose = c.pose.minByOrNull { p ->
+                // điểm chạm gần khớp nào nhất
+                var best = 9f
+                for (k in 0 until 33) if (p[k * 3 + 2] > 0.5f) { val dx = p[k * 3] - o.tx; val dy = p[k * 3 + 1] - o.ty; best = min(best, dx * dx + dy * dy) }
+                best
+            }
+            face = pose?.let { p -> val q = floatArrayOf(p[0], p[1])   // điểm 0 = mũi
+                c.faces.minByOrNull { f -> val dx = q[0] - (f.left + f.right) / 2; val dy = q[1] - (f.top + f.bottom) / 2; dx * dx + dy * dy } }
+                ?: c.faces.minByOrNull(::dist)
+        }
+        return Ctx(c.depth, c.subject, c.person, listOfNotNull(face), listOfNotNull(pose), c.skyImg, c.hair, c.skin)
     }
 
     // ================= Relight =================
@@ -323,8 +386,13 @@ object PostAi {
         val src = IntArray(cw * ch)
         for (y in 0 until ch) System.arraycopy(px, (sy0 + y) * w + sx0, src, y * cw, cw)
         val q = FloatArray(2)
+        val lock = lockTl.get()
         for (y in ay..by) for (x in ax..bx) {
             if (!map(x, y, q)) continue
+            if (lock != null) {
+                val l = AiTools.sample(lock, (x + 0.5f) / w, (y + 0.5f) / h)
+                if (l > 0.001f) { q[0] += (x - q[0]) * l; q[1] += (y - q[1]) * l }
+            }
             val fx = (q[0] - sx0).coerceIn(0f, cw - 1f); val fy = (q[1] - sy0).coerceIn(0f, ch - 1f)
             px[y * w + x] = Lens.bilinear(src, cw, ch, fx, fy)
         }
@@ -421,6 +489,17 @@ object PostAi {
             seg(PoseFinder.L_ELBOW, PoseFinder.L_WRIST, arm * 0.5f, 0.16f, mid); seg(PoseFinder.R_ELBOW, PoseFinder.R_WRIST, arm * 0.5f, 0.16f, mid)
             seg(PoseFinder.L_HIP, PoseFinder.L_KNEE, leg, 0.20f, mid); seg(PoseFinder.R_HIP, PoseFinder.R_KNEE, leg, 0.20f, mid)
             seg(PoseFinder.L_KNEE, PoseFinder.L_ANKLE, leg * 0.8f, 0.13f, mid); seg(PoseFinder.R_KNEE, PoseFinder.R_ANKLE, leg * 0.8f, 0.13f, mid)
+            // hông (nở ra) và vai (thu vào) theo trục thân
+            if ((o.hips > 0 || o.shoulders > 0) && ok(PoseFinder.L_SHOULDER) && ok(PoseFinder.R_SHOULDER) && ok(PoseFinder.L_HIP) && ok(PoseFinder.R_HIP)) {
+                val sx = (X(PoseFinder.L_SHOULDER) + X(PoseFinder.R_SHOULDER)) / 2f; val sy = (Y(PoseFinder.L_SHOULDER) + Y(PoseFinder.R_SHOULDER)) / 2f
+                val hx = (X(PoseFinder.L_HIP) + X(PoseFinder.R_HIP)) / 2f; val hy = (Y(PoseFinder.L_HIP) + Y(PoseFinder.R_HIP)) / 2f
+                val hipHalf = kotlin.math.hypot(X(PoseFinder.L_HIP) - X(PoseFinder.R_HIP), Y(PoseFinder.L_HIP) - Y(PoseFinder.R_HIP)) / 2f
+                val shHalf = kotlin.math.hypot(X(PoseFinder.L_SHOULDER) - X(PoseFinder.R_SHOULDER), Y(PoseFinder.L_SHOULDER) - Y(PoseFinder.R_SHOULDER)) / 2f
+                if (o.hips > 0) thinSegment(px, w, h, sx, sy, hx, hy, hipHalf * 1.35f, -o.hips / 100f * 0.10f,
+                    { t -> kotlin.math.exp(-((t - 1.05f) / 0.18f).let { it * it }) }, 0.6f, 1.35f)
+                if (o.shoulders > 0) thinSegment(px, w, h, sx, sy, hx, hy, shHalf * 1.15f, o.shoulders / 100f * 0.09f,
+                    { t -> kotlin.math.exp(-((t - 0.02f) / 0.16f).let { it * it }) }, -0.3f, 0.4f)
+            }
             // eo: trục thân từ giữa hai vai tới giữa hai hông, mạnh nhất ở khoảng 65% (eo)
             if (o.waist > 0 && ok(PoseFinder.L_SHOULDER) && ok(PoseFinder.R_SHOULDER) && ok(PoseFinder.L_HIP) && ok(PoseFinder.R_HIP)) {
                 val sx = (X(PoseFinder.L_SHOULDER) + X(PoseFinder.R_SHOULDER)) / 2f; val sy = (Y(PoseFinder.L_SHOULDER) + Y(PoseFinder.R_SHOULDER)) / 2f
@@ -432,6 +511,65 @@ object PostAi {
                 val rad = (halfWidth(m, wx, wy, nx, ny, w, h, hipHalf * 3f) ?: hipHalf * 1.25f).coerceIn(hipHalf * 0.7f, hipHalf * 2.2f)
                 thinSegment(px, w, h, sx, sy, hx, hy, rad, o.waist / 100f * 0.14f,
                     { t -> kotlin.math.exp(-((t - 0.65f) / 0.2f).let { it * it }) }, 0.15f, 1.15f)
+            }
+        }
+    }
+
+    /** To mắt: phóng nhẹ quanh tâm mỗi mắt (hàm lồi, giảm dần ra mép). */
+    fun eyesBig(px: IntArray, w: Int, h: Int, amount: Float, f: FaceRegion) {
+        val s = amount * 0.22f
+        for (e in f.eyes) {
+            val cx = e.cx * w; val cy = e.cy * h
+            val R = max(4f, e.rx * w * 1.7f)
+            warpRegion(px, w, h, (cx - R).toInt(), (cy - R).toInt(), (cx + R).toInt(), (cy + R).toInt()) { x, y, q ->
+                val dx = x - cx; val dy = y - cy
+                val r2 = (dx * dx + dy * dy) / (R * R)
+                if (r2 >= 1f) return@warpRegion false
+                val k = 1f - s * (1f - r2) * (1f - r2)
+                q[0] = cx + dx * k; q[1] = cy + dy * k
+                true
+            }
+        }
+    }
+
+    /**
+     * Kéo dài chân: giãn dải từ hông tới cổ chân theo chiều dọc; để không mất chân ở mép dưới,
+     * phần trời / nền phía trên đầu được nén lại đúng bằng phần giãn thêm (nên đầu hơi dịch lên).
+     */
+    fun legLength(px: IntArray, w: Int, h: Int, amount: Float, p: FloatArray, faces: List<FaceRegion>) {
+        fun ok(i: Int) = p[i * 3 + 2] > 0.5f
+        if (!ok(PoseFinder.L_HIP) && !ok(PoseFinder.R_HIP)) return
+        val yh = max(if (ok(PoseFinder.L_HIP)) p[PoseFinder.L_HIP * 3 + 1] else 0f, if (ok(PoseFinder.R_HIP)) p[PoseFinder.R_HIP * 3 + 1] else 0f) * h
+        val ankles = listOf(PoseFinder.L_ANKLE, PoseFinder.R_ANKLE).filter(::ok).map { p[it * 3 + 1] * h }
+        val ya = (ankles.maxOrNull() ?: (h - 1f)).coerceAtMost(h - 1f)
+        if (ya - yh < h * 0.08f) return
+        val nose = if (p[2] > 0.5f) p[1] * h else yh * 0.2f
+        val faceTop = faces.minOfOrNull { it.top * h } ?: (nose - (yh - nose) * 0.25f)
+        val headTop = max(0f, faceTop - (yh - faceTop) * 0.05f)
+        var extra = (ya - yh) * amount * 0.12f
+        extra = min(extra, headTop * 0.85f)
+        if (extra < 2f) return
+        val lock = lockTl.get()
+        val row = IntArray(w); val row2 = IntArray(w)
+        fun src(y: Float): Float = when {
+            y < headTop - extra -> y * headTop / (headTop - extra)
+            y < yh - extra -> y + extra
+            y < ya -> yh + (y - (yh - extra)) * (ya - yh) / (ya - yh + extra)
+            else -> y
+        }
+        // src(y) >= y: đi từ trên xuống, chỉ đọc các hàng chưa bị ghi
+        for (y in 0 until ya.toInt().coerceAtMost(h - 1)) {
+            val sy = src(y + 0.5f) - 0.5f
+            val y0 = sy.toInt().coerceIn(y, h - 1); val y1 = min(h - 1, y0 + 1); val t = (sy - y0).coerceIn(0f, 1f)
+            System.arraycopy(px, y0 * w, row, 0, w); System.arraycopy(px, y1 * w, row2, 0, w)
+            for (x in 0 until w) {
+                var tt = t; var a = row[x]; var b = row2[x]
+                if (lock != null) {
+                    val l = AiTools.sample(lock, (x + 0.5f) / w, (y + 0.5f) / h)
+                    if (l > 0.5f) continue
+                }
+                fun mix(sh: Int) = ((((a shr sh) and 255) * (1 - tt) + ((b shr sh) and 255) * tt) + 0.5f).toInt()
+                px[y * w + x] = (a and -0x1000000) or (mix(16) shl 16) or (mix(8) shl 8) or mix(0)
             }
         }
     }

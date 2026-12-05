@@ -16,7 +16,12 @@ data class FaceRegion(
     val eyes: List<Ellipse> = emptyList(),
     val mouth: Ellipse? = null,
     /** Viền trong của môi (đa giác x, y nối tiếp) để tách răng chính xác; null nếu không có. */
-    val mouthPoly: FloatArray? = null
+    val mouthPoly: FloatArray? = null,
+    /** Viền ngoài môi, hai chân mày, hai mắt (đa giác) và hai điểm giữa má (x1, y1, x2, y2). */
+    val lips: FloatArray? = null,
+    val brows: List<FloatArray> = emptyList(),
+    val eyePolys: List<FloatArray> = emptyList(),
+    val cheeks: FloatArray? = null
 ) {
     val width get() = right - left
     val height get() = bottom - top

@@ -29,6 +29,7 @@ class AiPanel(private val host: AiHost) {
     val box = LinearLayout(c).apply { orientation = LinearLayout.VERTICAL }
     private fun dp(v: Int) = Ui.dp(c, v)
     private var erasing = false
+    private var locking = false
     private var brush = 0.04f
     var status: TextView? = null
 
@@ -127,23 +128,82 @@ class AiPanel(private val host: AiHost) {
             host.setAiOps(host.aiOps().copy(relightWarm = x * 2 - 100), false) }
         slider("Chống quầng sáng", ai.dehalo) { x -> host.setAiOps(host.aiOps().copy(dehalo = x), false) }
 
-        v.addView(title("Mặt & dáng người"))
-        v.addView(note("Theo khuôn mặt nhận diện được. Làm mịn da và xóa mụn nằm ở tab Cơ bản → Da."))
-        slider("Ánh sáng mặt", ai.faceLight) { x -> host.setAiOps(host.aiOps().copy(faceLight = x), false) }
-        slider("Sáng mắt", ai.eyes) { x -> host.setAiOps(host.aiOps().copy(eyes = x), false) }
-        slider("Bóp mặt (V-line)", ai.faceSlim) { x -> host.setAiOps(host.aiOps().copy(faceSlim = x), false) }
-        slider("Thon bắp tay", ai.arms) { x -> host.setAiOps(host.aiOps().copy(arms = x), false) }
-        slider("Thon eo", ai.waist) { x -> host.setAiOps(host.aiOps().copy(waist = x), false) }
-        slider("Thon chân", ai.legs) { x -> host.setAiOps(host.aiOps().copy(legs = x), false) }
-        slider("Thon gọn toàn thân", ai.slim) { x -> host.setAiOps(host.aiOps().copy(slim = x), false) }
-        v.addView(note("Tay, eo, chân dò theo 33 điểm khớp cơ thể (chỉ chỉnh phần thấy rõ). Nền sát người có thể hơi cong " +
-            "nếu kéo quá 60% — nhìn đường thẳng (cửa, cột) phía sau để kiểm tra."))
+        fun set(f: (AiOps) -> AiOps) = host.setAiOps(f(host.aiOps()), false)
+        fun chips(names: List<String>, sel: Int, onPick: (Int) -> Unit) {
+            val row = LinearLayout(c).apply { orientation = LinearLayout.HORIZONTAL }
+            val sc = android.widget.HorizontalScrollView(c).apply { isHorizontalScrollBarEnabled = false; addView(row) }
+            names.forEachIndexed { i, n ->
+                val bt = Ui.button(c, n, false) { onPick(i) }
+                Film.paintChip(c, bt, sel == i)
+                row.addView(bt, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(34)).apply { rightMargin = dp(6) })
+            }
+            v.addView(sc, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(4) })
+        }
+
+        v.addView(title("Áp cho ai"))
+        v.addView(note("Ảnh nhiều người: chọn người được làm đẹp / chỉnh dáng."))
+        chips(listOf("Mọi người", "Người lớn nhất", "☝ Chạm chọn người"), ai.target) { i ->
+            if (i == 2) host.pickPoint { x, y -> set { it.copy(target = 2, tx = x, ty = y) } }
+            else set { it.copy(target = i) }
+        }
+
+        v.addView(title("Mặt"))
+        v.addView(note("Làm mịn da và xóa mụn nằm ở tab Cơ bản → Da."))
+        slider("Ánh sáng mặt", ai.faceLight) { x -> set { it.copy(faceLight = x) } }
+        slider("Bóp mặt (V-line)", ai.faceSlim) { x -> set { it.copy(faceSlim = x) } }
+        slider("Xóa nếp nhăn", ai.wrinkle) { x -> set { it.copy(wrinkle = x) } }
+
+        v.addView(title("Mắt"))
+        slider("To mắt", ai.eyeBig) { x -> set { it.copy(eyeBig = x) } }
+        slider("Sáng mắt", ai.eyes) { x -> set { it.copy(eyes = x) } }
+        slider("Xóa quầng thâm", ai.darkCircle) { x -> set { it.copy(darkCircle = x) } }
+        slider("Xóa bọng mắt", ai.eyeBag) { x -> set { it.copy(eyeBag = x) } }
+
+        v.addView(title("Trang điểm"))
+        v.addView(note("Son"))
+        chips(Beauty.LIP_COLORS.map { it.first }, ai.lipColor) { i -> set { it.copy(lipColor = i, lip = if (it.lip == 0) 50 else it.lip) } }
+        slider("Đậm son", ai.lip) { x -> set { it.copy(lip = x) } }
+        v.addView(note("Má hồng"))
+        chips(Beauty.BLUSH_COLORS.map { it.first }, ai.blushColor) { i -> set { it.copy(blushColor = i, blush = if (it.blush == 0) 40 else it.blush) } }
+        slider("Má hồng", ai.blush) { x -> set { it.copy(blush = x) } }
+        v.addView(note("Chân mày"))
+        chips(Beauty.BROW_COLORS.map { it.first }, ai.browColor) { i -> set { it.copy(browColor = i, brow = if (it.brow == 0) 40 else it.brow) } }
+        slider("Đậm chân mày", ai.brow) { x -> set { it.copy(brow = x) } }
 
         v.addView(title("Răng"))
         v.addView(note("Tự tách răng theo viền trong của môi và màu (loại lợi, môi, lưỡi). Chỉnh nhẹ 30–50% cho tự nhiên."))
-        slider("Trắng răng", ai.teeth) { x -> host.setAiOps(host.aiOps().copy(teeth = x), false) }
-        slider("Bớt ố vàng", ai.teethYellow) { x -> host.setAiOps(host.aiOps().copy(teethYellow = x), false) }
-        slider("Đều màu răng", ai.teethEven) { x -> host.setAiOps(host.aiOps().copy(teethEven = x), false) }
+        slider("Trắng răng", ai.teeth) { x -> set { it.copy(teeth = x) } }
+        slider("Bớt ố vàng", ai.teethYellow) { x -> set { it.copy(teethYellow = x) } }
+        slider("Đều màu răng", ai.teethEven) { x -> set { it.copy(teethEven = x) } }
+
+        v.addView(title("Tóc"))
+        v.addView(note("Theo mask tóc của AI phân lớp (cần ảnh có người)."))
+        chips(Beauty.HAIR_COLORS.map { it.first }, ai.hairColor) { i -> set { it.copy(hairColor = i, hair = if (it.hair == 0) 50 else it.hair) } }
+        slider("Nhuộm tóc", ai.hair) { x -> set { it.copy(hair = x) } }
+        slider("Bóng tóc", ai.hairShine) { x -> set { it.copy(hairShine = x) } }
+
+        v.addView(title("Dáng người"))
+        slider("Kéo dài chân", ai.legLen) { x -> set { it.copy(legLen = x) } }
+        slider("Thon chân", ai.legs) { x -> set { it.copy(legs = x) } }
+        slider("Thon eo", ai.waist) { x -> set { it.copy(waist = x) } }
+        slider("Nở hông", ai.hips) { x -> set { it.copy(hips = x) } }
+        slider("Thu gọn vai", ai.shoulders) { x -> set { it.copy(shoulders = x) } }
+        slider("Thon bắp tay", ai.arms) { x -> set { it.copy(arms = x) } }
+        slider("Thon gọn toàn thân", ai.slim) { x -> set { it.copy(slim = x) } }
+        v.addView(note("Dò theo 33 điểm khớp cơ thể. Kéo dài chân giãn đoạn hông → cổ chân và nén phần nền phía trên đầu " +
+            "nên ảnh giữ nguyên khung. Nền sát người bị cong thì tô \"Khóa nền\" lên chỗ đó (cột, cửa, đường chân trời)."))
+        buttons((if (locking) "✓ Xong khóa nền" else "🔒 Tô khóa nền") to {
+            if (!locking) { locking = true; host.eraseMode(true, brush) }
+            else {
+                locking = false
+                val st = host.eraseMode(false, brush)
+                if (st.isNotEmpty()) set { it.copy(lock = it.lock + st) }
+            }
+            build()
+        }, "Bỏ khóa" to {
+            if (locking) { locking = false; host.eraseMode(false, brush); build() }
+            else set { it.copy(lock = emptyList()) }
+        })
 
         v.addView(title("Thay bầu trời"))
         v.addView(note("Tự nhận vùng trời (nối với mép trên ảnh), thay bằng trời mới và hoà màu tiền cảnh theo."))

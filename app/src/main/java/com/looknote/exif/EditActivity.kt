@@ -839,7 +839,8 @@ class EditActivity : Activity(), DevelopHost, AiHost {
         val pose = if (o.poseOn) poseFor(b) else emptyList()
         val sky = if (PostAi.isPhotoSky(o.sky)) try { PostAi.loadSky(this, o.sky) } catch (t: Throwable) { null } else null
         return PostAi.Ctx(d, aiMasks["subject"], sm?.person?.let { AiMask(sm.w, sm.h, it) },
-            PostAi.normFaces(faces ?: emptyList(), b.width, b.height), pose, sky)
+            PostAi.normFaces(faces ?: emptyList(), b.width, b.height), pose, sky,
+            sm?.hair?.let { AiMask(sm.w, sm.h, it) }, sm?.let { AiMask(it.w, it.h, it.m) })
     }
 
     private var poseCache: Pair<Int, List<FloatArray>>? = null
