@@ -70,7 +70,11 @@ data class EditOptions(
     /** Chuẩn hóa sáng, màu da tự động, match ảnh mẫu. */
     val auto: AutoParams = AutoParams(),
     /** Công cụ kiểu Capture One: màu, tông, chi tiết, ống kính, layer. */
-    val develop: DevelopParams = DevelopParams()
+    val develop: DevelopParams = DevelopParams(),
+    /** Giảm nhiễu AI, xóa vật thể, xóa phông. */
+    val ai: AiOps = AiOps(),
+    /** Giải mã RAW. */
+    val raw: RawParams = RawParams()
 ) {
     val skin get() = smooth > 0 || blemish
 }
@@ -85,14 +89,14 @@ object Processor {
      * @param grade0 bảng chỉnh tự động đã tính sẵn; null thì tự tính khi cần (chỉnh hàng loạt: mỗi ảnh tính riêng)
      */
     fun processAndSave(c: Context, uri: Uri, o: EditOptions, delta0: SkinRetouch.Delta? = null, grade0: AutoGrade? = null,
-                       guide0: DevelopGuide? = null): Saved {
+                       guide0: DevelopGuide? = null, subject0: AiMask? = null, depth0: AiMask? = null): Saved {
         val head = Ui.readHead(c, uri, 512 * 1024)
         val orient = PhotoInfoBuilder.build("", head).orientation
         val src = if (o.invert && !SourceCheck.check(head).builtColor) PhotoInfoBuilder.sourcePreset(head)?.takeIf { it.look != "BW" && it.look != "SE" } else null
 
         var delta = delta0
         if (delta == null && o.skin) {
-            val prev = Ui.decodeMax(c, uri, 1800, orient) ?: throw IllegalStateException("không mở được ảnh")
+            val prev = Ui.decodeMax(c, uri, 1800, orient, o.raw) ?: throw IllegalStateException("không mở được ảnh")
             val faces = FaceFinder.detect(prev)
             val px = IntArray(prev.width * prev.height)
             prev.getPixels(px, 0, prev.width, 0, 0, prev.width, prev.height)
@@ -103,9 +107,15 @@ object Processor {
         val grade = grade0 ?: if (o.auto.on) previewGrade(c, uri, o.copy(auto = o.auto.copy(hints = SonyHints.read(head, orient))), orient, src, delta) else null
 
         val maxW = if (AppSettings.fullRes(c)) 12000 else 4000
-        val full = Ui.decodeMax(c, uri, maxW, orient) ?: throw IllegalStateException("không giải mã được ảnh")
+        val full = Ui.decodeMax(c, uri, maxW, orient, o.raw) ?: throw IllegalStateException("không giải mã được ảnh")
         val work = if (full.isMutable) full else full.copy(Bitmap.Config.ARGB_8888, true)
         val w = work.width; val h = work.height
+        // lượt 0: AI đầu chuỗi (giảm nhiễu, xóa vật thể) ở độ phân giải đầy đủ
+        if (o.ai.preOn) {
+            val px = IntArray(w * h); work.getPixels(px, 0, w, 0, 0, w, h)
+            val out = AiTools.applyPre(c, px, w, h, o.ai)
+            work.setPixels(out, 0, w, 0, 0, w, h)
+        }
         val rows = 256
         val buf = IntArray(w * rows)
         val engine = o.preset?.let { ColorEngine(it, o.ev, o.strength) }
@@ -161,6 +171,18 @@ object Processor {
                 yy += hh
             }
         }
+        // xóa phông (sau màu, trước nắn ống kính)
+        if (o.ai.bokeh > 0 && AiModel.DEPTH.ready(c)) try {
+            val px = IntArray(w * h); work.getPixels(px, 0, w, 0, 0, w, h)
+            val d = depth0 ?: run {
+                val s = 640f / maxOf(w, h)
+                val sw = maxOf(14, (w * s).toInt()); val sh = maxOf(14, (h * s).toInt())
+                val small = IntArray(sw * sh) { i -> Lens.bilinear(px, w, h, (i % sw + 0.5f) / s - 0.5f, (i / sw + 0.5f) / s - 0.5f) }
+                AiTools.depth(c, small, sw, sh)
+            }
+            AiTools.bokeh(px, w, h, d, AiTools.focusDepth(d, o.ai, subject0), o.ai.bokeh / 100f, subject0)
+            work.setPixels(px, 0, w, 0, 0, w, h)
+        } catch (t: Throwable) { }
         var geo = work
         if (dv.lensOn) {
             geo = Lens.apply(work, dv)
@@ -172,7 +194,7 @@ object Processor {
             outBmp = Crop.apply(geo, o.crop)
             if (outBmp !== geo) geo.recycle()
         }
-        if (dv.vignette != 0) outBmp = Lens.vignette(outBmp, dv.vignette)
+        if (dv.totalVignette != 0) outBmp = Lens.vignette(outBmp, dv.totalVignette)
         val ow = outBmp.width; val oh = outBmp.height
         val bos = ByteArrayOutputStream()
         outBmp.compress(Bitmap.CompressFormat.JPEG, AppSettings.quality(c), bos)
@@ -200,7 +222,7 @@ object Processor {
         val baseName = Ui.displayName(c, uri).substringBeforeLast('.')
         val tag = listOfNotNull(if (src != null) "doi" else null, o.preset?.slot?.ifBlank { null },
             if (delta != null) "da" else null, if (grade != null && !grade.isIdentity) "auto" else null,
-            if (o.defringe > 0) "vien" else null, if (dv.on) "c1" else null,
+            if (o.defringe > 0) "vien" else null, if (dv.on) "c1" else null, if (o.ai.on) "ai" else null,
             if (o.crop != null && !o.crop.isIdentity) "cat" else null).joinToString("-").ifBlank { "chinh" }
         val outName = "${baseName}_LX-$tag.jpg"
         return Saved(saveJpeg(c, jpg, outName, "LookExif"), outName)
@@ -219,7 +241,7 @@ object Processor {
 
     /** Ảnh xem trước ~1800px đã qua các bước trước bước tự động (dùng để đo và tính bảng tự động). */
     fun preview(c: Context, uri: Uri, o: EditOptions, orient: Int, src: Preset?, delta: SkinRetouch.Delta?): Preview {
-        val prev = Ui.decodeMax(c, uri, 1800, orient) ?: throw IllegalStateException("không mở được ảnh")
+        val prev = Ui.decodeMax(c, uri, 1800, orient, o.raw) ?: throw IllegalStateException("không mở được ảnh")
         val faces = try { FaceFinder.detect(prev) } catch (t: Throwable) { emptyList() }
         val map = SkinMap.build(c, prev, faces)
         val w = prev.width; val h = prev.height

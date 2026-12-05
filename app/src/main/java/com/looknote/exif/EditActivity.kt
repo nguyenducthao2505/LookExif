@@ -18,12 +18,13 @@ import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.TextView
 import java.util.concurrent.Executors
+import kotlin.math.max
 
 /**
  * Màn chỉnh ảnh: xóa viền tím, làm mịn da, xóa mụn, đổi công thức màu,
  * so sánh chia đôi, histogram, vùng cháy; lưu thành ảnh mới và chia sẻ.
  */
-class EditActivity : Activity(), DevelopHost {
+class EditActivity : Activity(), DevelopHost, AiHost {
 
     private lateinit var uri: Uri
     private lateinit var zoom: ZoomView
@@ -118,6 +119,25 @@ class EditActivity : Activity(), DevelopHost {
     private var maskShow = -1
     private var pickCb: ((DoubleArray) -> Unit)? = null
 
+    // ----- AI và RAW -----
+    /** Ảnh vừa giải mã (kể cả RAW), trước các bước AI. */
+    private var srcBase: Bitmap? = null
+    private var ai = AiOps()
+    private var denoised: IntArray? = null
+    private var denoisedKey = 0
+    private val aiMasks = java.util.concurrent.ConcurrentHashMap<String, AiMask>()
+    private var depthMap: AiMask? = null
+    private var depthKey = 0
+    private lateinit var aiPanel: AiPanel
+    private var isRaw = false
+    private var rawParams = RawParams()
+    private lateinit var rawBox: LinearLayout
+    private val eraseStrokes = ArrayList<Stroke>()
+    private var erasePts = ArrayList<Float>()
+    private var eraseSize = 0.04f
+    private var thumbSrc: Triple<IntArray, Int, Int>? = null
+    private var thumbSrcFrom: IntArray? = null
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         Ui.darkBars(this)
@@ -172,6 +192,8 @@ class EditActivity : Activity(), DevelopHost {
         histView = HistogramView(this)
         panel.addView(histView, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(84)).apply { topMargin = dp(8) })
         val firstBasic = panel.childCount
+        rawBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; visibility = android.view.View.GONE }
+        panel.addView(rawBox)
 
         // --- Khung ảnh ---
         panel.addView(sectionTitle("Khung ảnh"))
@@ -299,9 +321,11 @@ class EditActivity : Activity(), DevelopHost {
         dev = DevelopPanel(this)
         val tabRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         val tabScroll = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(tabRow) }
-        val names = listOf("Cơ bản", "Màu", "Tông", "Chi tiết", "Ống kính", "Layer", "Style")
-        tabBoxes += basicBox; tabBoxes += dev.color; tabBoxes += dev.tone; tabBoxes += dev.detail
-        tabBoxes += dev.lens; tabBoxes += dev.layers; tabBoxes += dev.styles
+        aiPanel = AiPanel(this)
+        aiPanel.build()
+        val names = listOf("Cơ bản", "Bộ lọc", "Màu", "Tông", "Chi tiết", "Ống kính", "Layer", "AI", "Style")
+        tabBoxes += basicBox; tabBoxes += dev.filters; tabBoxes += dev.color; tabBoxes += dev.tone; tabBoxes += dev.detail
+        tabBoxes += dev.lens; tabBoxes += dev.layers; tabBoxes += aiPanel.box; tabBoxes += dev.styles
         names.forEachIndexed { i, n ->
             val b = Ui.button(this, n, false) { selectTab(i) }
             tabBtns += b
@@ -319,12 +343,12 @@ class EditActivity : Activity(), DevelopHost {
         loadBase()
     }
 
-    private fun slider(max: Int, start: Int, onChange: (Int) -> Unit) = SeekBar(this).apply {
+    private fun slider(max: Int, start: Int, onChange: (Int) -> Unit, onStop: (() -> Unit)? = null) = SeekBar(this).apply {
         this.max = max; progress = start
         setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(s: SeekBar?, p: Int, fromUser: Boolean) { onChange(p) }
             override fun onStartTrackingTouch(s: SeekBar?) {}
-            override fun onStopTrackingTouch(s: SeekBar?) { render() }
+            override fun onStopTrackingTouch(s: SeekBar?) { if (onStop != null) onStop() else render() }
         })
     }
 
@@ -476,8 +500,8 @@ class EditActivity : Activity(), DevelopHost {
     private val invertOn get() = invert && srcPreset != null
     private val autoParams get() = AutoParams(light, skinTone, if (ref != null) refAmount else 0, ref,
         taste = taste, hints = hints, backlight = backlight)
-    private val colorEdit get() = skinOn || selected >= 0 || invertOn || defringe > 0 || autoParams.on || (::dev.isInitialized && dev.p.on)
-    private val anyEdit get() = colorEdit || !crop.isIdentity
+    private val colorEdit get() = skinOn || selected >= 0 || invertOn || defringe > 0 || autoParams.on || (::dev.isInitialized && dev.p.on) || ai.bokeh > 0
+    private val anyEdit get() = colorEdit || !crop.isIdentity || ai.on || isRaw
 
     private fun loadBase() {
         summary.text = "Đang mở ảnh..."
@@ -488,8 +512,12 @@ class EditActivity : Activity(), DevelopHost {
             val chk = SourceCheck.check(head)
             val src = PhotoInfoBuilder.sourcePreset(head)?.takeIf { !chk.builtColor }
             val shotSkin = ExifParser.softSkin(head)
-            val b = try { Ui.decodeMax(this, uri, 1800, orientation) } catch (e: Throwable) { null }
+            isRaw = RawDecoder.isRaw(this, uri)
+            val b0 = try { Ui.decodeMax(this, uri, 1800, orientation, rawParams) } catch (e: Throwable) { null }
+            srcBase = b0
+            val b = if (b0 != null && ai.preOn) try { aiBase(b0) } catch (t: Throwable) { b0 } else b0
             runOnUiThread {
+                if (isRaw) buildRawBox()
                 skinShot.text = when (shotSkin) {
                     null -> "Mức Off / Low / Mid / High làm mịn gần giống Soft Skin Effect của máy."
                     0 -> "Lúc chụp: Soft Skin Effect Off. Chọn mức để làm mịn giống máy."
@@ -566,11 +594,13 @@ class EditActivity : Activity(), DevelopHost {
     // ================================================================ Develop
 
     private fun selectTab(i: Int) {
-        if (tab == 5 && i != 5) { dev.stopDrawing(); showMask(-1) }
+        if (tab == 6 && i != 6) { dev.stopDrawing(); showMask(-1) }
+        if (tab == 7 && i != 7 && zoom.penMode) { eraseMode(false, eraseSize); aiPanel.build() }
         tab = i
         tabBoxes.forEachIndexed { k, v -> v.visibility = if (k == i) android.view.View.VISIBLE else android.view.View.GONE }
         tabBtns.forEachIndexed { k, b -> Film.paintChip(this, b, k == i) }
-        if (i == 6) dev.buildStyles()
+        if (i == 8) dev.buildStyles()
+        if (i == 1) dev.buildFilters()
     }
 
     override val activity: Activity get() = this
@@ -581,8 +611,8 @@ class EditActivity : Activity(), DevelopHost {
     private fun guideFor(px: IntArray, w: Int, h: Int, o: EditOptions): DevelopGuide {
         val key = "${o.preset?.slot}-${o.preset?.name}-${o.strength}-${o.ev}-${o.invert}-${o.invertStrength}-${o.invertWb}-" +
             "${o.smooth}-${o.blemish}-${o.defringe}-${o.auto.key()}-${System.identityHashCode(skinMap)}-$w"
-        devGuide?.let { if (key == devGuideKey) return it }
-        return DevelopGuide.of(px, w, h, skinMap).also { devGuide = it; devGuideKey = key }
+        devGuide?.let { if (key == devGuideKey) { it.ai = aiMasks; return it } }
+        return DevelopGuide.of(px, w, h, skinMap).also { it.ai = aiMasks; devGuide = it; devGuideKey = key }
     }
 
     /** Toạ độ trên ảnh đang hiện (0..1) → toạ độ ảnh gốc (0..1), tính cả cắt / xoay và nắn ống kính. */
@@ -719,13 +749,194 @@ class EditActivity : Activity(), DevelopHost {
         render()
     }
 
+    // ================================================================ AI & RAW
+
+    override fun aiOps() = ai
+
+    override fun setAiOps(o: AiOps, rebuild: Boolean) {
+        ai = o
+        aiPanel.build()
+        if (rebuild) rebuildBase() else render()
+    }
+
+    override fun runBg(label: String, job: () -> Unit) { Thread { job() }.start() }
+
+    /** Áp giảm nhiễu / xóa vật thể lên ảnh xem trước. */
+    private fun aiBase(src: Bitmap): Bitmap {
+        val w = src.width; val h = src.height
+        val px = IntArray(w * h); src.getPixels(px, 0, w, 0, 0, w, h)
+        var out = px
+        if (ai.denoise > 0 && AiModel.DENOISE.ready(this)) {
+            val key = System.identityHashCode(src)
+            val dn = denoised?.takeIf { denoisedKey == key } ?: AiTools.denoise(this, px, w, h, 1f) { d, t ->
+                runOnUiThread { aiPanel.status?.text = "Đang giảm nhiễu AI: $d/$t ô" }; true
+            }.also { denoised = it; denoisedKey = key }
+            val k = ai.denoise / 100f
+            out = IntArray(w * h) { i ->
+                val a = px[i]; val b = dn[i]
+                fun m(s: Int) = ((((a shr s) and 255) + ((((b shr s) and 255) - ((a shr s) and 255)) * k)) + 0.5f).toInt()
+                (a and -0x1000000) or (m(16) shl 16) or (m(8) shl 8) or m(0)
+            }
+        }
+        if (ai.erases.isNotEmpty() && AiModel.INPAINT.ready(this)) {
+            if (out === px) out = px.copyOf()
+            for ((i, e) in ai.erases.withIndex()) {
+                runOnUiThread { aiPanel.status?.text = "Đang xóa vật thể ${i + 1}/${ai.erases.size}..." }
+                AiTools.inpaint(this, out, w, h, AiTools.strokesMask(e.strokes, w, h))
+            }
+        }
+        runOnUiThread { aiPanel.status?.text = "Xong." }
+        return Bitmap.createBitmap(out, w, h, Bitmap.Config.ARGB_8888).copy(Bitmap.Config.ARGB_8888, true)
+    }
+
+    /** Dựng lại ảnh xem trước từ ảnh gốc khi đổi bước AI / thông số RAW. */
+    private fun rebuildBase() {
+        val src = srcBase ?: return
+        aiPanel.status?.text = "Đang xử lý..."
+        worker.execute {
+            val nb = try { if (ai.preOn) aiBase(src) else src } catch (t: Throwable) {
+                runOnUiThread { aiPanel.status?.text = "Lỗi AI: ${t.message}" }; src
+            }
+            runOnUiThread {
+                base = nb
+                delta = null; deltaKey = ""; grade = null; gradeKey = ""
+                devGuide = null; devGuideKey = ""; depthMap = null; thumbKey = ""
+                show(nb); refreshThumbs(); render()
+            }
+        }
+    }
+
+    private fun depthFor(b: Bitmap): AiMask {
+        val key = System.identityHashCode(b)
+        depthMap?.let { if (depthKey == key) return it }
+        val px = IntArray(b.width * b.height); b.getPixels(px, 0, b.width, 0, 0, b.width, b.height)
+        return AiTools.depth(this, px, b.width, b.height).also { depthMap = it; depthKey = key }
+    }
+
+    override fun pickPoint(onPicked: (Float, Float) -> Unit) {
+        Ui.toast(this, "Chạm lên ảnh để chọn điểm")
+        zoom.onTap = { nx, ny ->
+            val b = toBase(nx, ny)
+            zoom.onTap = null
+            onPicked(b[0], b[1])
+        }
+    }
+
+    override fun computeAiMask(spec: MaskSpec) {
+        val b = base ?: return
+        val model = if (spec.kind == "subject") AiModel.MATTE else AiModel.SAM
+        if (!model.ready(this)) { Ui.toast(this, "Chưa tải mô hình: vào tab AI để tải ${model.title}"); return }
+        if (spec.kind == "sam" && spec.strokes.isEmpty()) return
+        Ui.toast(this, if (spec.kind == "subject") "Đang tách chủ thể AI..." else "Đang chọn vùng bằng SAM...")
+        worker.execute {
+            try {
+                val px = IntArray(b.width * b.height); b.getPixels(px, 0, b.width, 0, 0, b.width, b.height)
+                val m = if (spec.kind == "subject") AiTools.matte(this, px, b.width, b.height)
+                else {
+                    val e = AiTools.samEncode(this, px, b.width, b.height, System.identityHashCode(b).toString())
+                    AiTools.samMask(this, e, spec.strokes.map { Triple(it.pts[0], it.pts[1], if (it.erase) 0 else 1) })
+                }
+                aiMasks[MaskRender.aiKey(spec)] = m
+                devGuide?.clearMasks()
+                runOnUiThread { render(); if (maskShow >= 0) refreshClip(shownBmp ?: base) }
+            } catch (t: Throwable) {
+                runOnUiThread { Ui.toast(this, "Lỗi AI: ${t.message}") }
+            }
+        }
+    }
+
+    override fun eraseMode(on: Boolean, size: Float): List<Stroke> {
+        eraseSize = size
+        if (on) {
+            zoom.penMode = true
+            zoom.onPen = { a, nx, ny ->
+                val b = toBase(nx, ny)
+                when (a) {
+                    0 -> erasePts = arrayListOf(b[0], b[1])
+                    1 -> { erasePts += b[0]; erasePts += b[1] }
+                    2 -> {
+                        erasePts += b[0]; erasePts += b[1]
+                        eraseStrokes += Stroke(erasePts.toFloatArray(), eraseSize, 0.7f, false)
+                        erasePts = ArrayList()
+                        showEraseOverlay()
+                    }
+                    3 -> erasePts = ArrayList()
+                }
+                zoom.guides = guidesToShown(floatArrayOf(3f, b[0], b[1], eraseSize))
+            }
+            return emptyList()
+        }
+        zoom.penMode = false; zoom.onPen = null; zoom.guides = null
+        val out = ArrayList(eraseStrokes)
+        eraseStrokes.clear()
+        refreshClip(shownBmp ?: base)
+        return out
+    }
+
+    private fun showEraseOverlay() {
+        val b = base ?: return
+        val w = max(1, b.width / 2); val h = max(1, b.height / 2)
+        val m = AiTools.strokesMask(eraseStrokes, w, h)
+        val px = IntArray(w * h) { i -> ((m[i] * 160f).toInt().coerceIn(0, 160) shl 24) or 0xFF3030 }
+        val bmp = Bitmap.createBitmap(px, w, h, Bitmap.Config.ARGB_8888)
+        zoom.setOverlay(try { Crop.apply(bmp, crop) } catch (t: Throwable) { bmp }, blinking = false)
+    }
+
+    private fun buildRawBox() {
+        val v = rawBox; v.removeAllViews(); v.visibility = android.view.View.VISIBLE
+        v.addView(sectionTitle("RAW"))
+        v.addView(small("Ảnh RAW được giải mã bằng LibRaw (cân bằng trắng của máy, màu sRGB). Phơi sáng và cứu vùng sáng làm trên dữ liệu RAW nên giữ được chi tiết vùng cháy hơn JPEG."))
+        val evLab = label(); v.addView(evLab)
+        fun showEv() { evLab.text = "Phơi sáng RAW: " + (if (rawParams.ev > 0) "+" else "") + PhotoInfoBuilder.fmt(rawParams.ev.toDouble(), 1) + " EV" }
+        showEv()
+        v.addView(slider(50, ((rawParams.ev + 2f) * 10).toInt(), onChange = { rawParams = rawParams.copy(ev = it / 10f - 2f); showEv() }, onStop = { reloadRaw() }))
+        val recLab = label(); v.addView(recLab)
+        recLab.text = "Cứu vùng sáng: ${rawParams.recovery}%"
+        v.addView(slider(100, rawParams.recovery, onChange = { rawParams = rawParams.copy(recovery = it); recLab.text = "Cứu vùng sáng: $it%" }, onStop = { reloadRaw() }))
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val modes = listOf(0 to "Vùng cháy: Cắt", 2 to "Trộn", 5 to "Dựng lại")
+        val btns = ArrayList<Button>()
+        modes.forEachIndexed { i, (m, t) ->
+            val b = Ui.button(this, t, false) {
+                rawParams = rawParams.copy(hlMode = m)
+                btns.forEachIndexed { k, bb -> Film.paintChip(this, bb, modes[k].first == m) }
+                reloadRaw()
+            }
+            Film.paintChip(this, b, rawParams.hlMode == m); btns += b
+            row.addView(b, LinearLayout.LayoutParams(0, dp(36), if (i == 0) 1.4f else 1f).apply { rightMargin = dp(6) })
+        }
+        v.addView(row)
+    }
+
+    private fun reloadRaw() {
+        summary.text = "Đang giải mã lại RAW..."
+        worker.execute {
+            val b0 = try { Ui.decodeMax(this, uri, 1800, orientation, rawParams) } catch (e: Throwable) { null }
+            runOnUiThread {
+                if (b0 != null) { srcBase = b0; denoised = null; rebuildBase() }
+                updateLabels()
+            }
+        }
+    }
+
+    override fun thumbSource(): Triple<IntArray, Int, Int>? {
+        val px = preDev ?: base?.let { b -> IntArray(b.width * b.height).also { b.getPixels(it, 0, b.width, 0, 0, b.width, b.height) } } ?: return null
+        thumbSrc?.let { if (thumbSrcFrom === px || (preDev == null && thumbSrcFrom != null)) return it }
+        val w = if (preDev != null) preDevW else base!!.width; val h = if (preDev != null) preDevH else base!!.height
+        val tw = 180; val th = max(1, h * tw / w)
+        val out = IntArray(tw * th) { i -> Lens.bilinear(px, w, h, (i % tw + 0.5f) * w / tw - 0.5f, (i / tw + 0.5f) * h / th - 0.5f) }
+        return Triple(out, tw, th).also { thumbSrc = it; thumbSrcFrom = px }
+    }
+
     private fun options() = EditOptions(
         preset = if (selected >= 0) Presets.all[selected] else null,
         strength = strength / 100f, ev = ev, invert = invertOn, invertStrength = invAmount / 100f, invertWb = invWb,
         smooth = smooth, blemish = blemish, defringe = defringe,
         crop = crop.takeIf { !it.isIdentity },
         auto = autoParams,
-        develop = dev.p
+        develop = dev.p,
+        ai = ai,
+        raw = rawParams
     )
 
     /** Chạy đúng các bước chỉnh trên ảnh xem trước; trả về ảnh đã chỉnh (chưa áp tự động) và bảng tự động. */
@@ -830,9 +1041,13 @@ class EditActivity : Activity(), DevelopHost {
             preDev = px.copyOf(); preDevW = w; preDevH = h
             val dp0 = o.develop
             var out = Bitmap.createBitmap(px, w, h, Bitmap.Config.ARGB_8888)
-            if (dp0.on) {
-                val g = guideFor(px, w, h, o)
-                DevelopEngine.applyAll(px, w, h, dp0, g)
+            if (dp0.on || o.ai.bokeh > 0) {
+                if (dp0.on) DevelopEngine.applyAll(px, w, h, dp0, guideFor(px, w, h, o))
+                if (o.ai.bokeh > 0 && AiModel.DEPTH.ready(this)) try {
+                    val d = depthFor(b)
+                    AiTools.bokeh(px, w, h, d, AiTools.focusDepth(d, o.ai, aiMasks["subject"] ?: skinMap?.person?.let { AiMask(skinMap!!.w, skinMap!!.h, it) }),
+                        o.ai.bokeh / 100f, aiMasks["subject"])
+                } catch (t: Throwable) { }
                 out = Lens.apply(Bitmap.createBitmap(px, w, h, Bitmap.Config.ARGB_8888), dp0)
             }
             runOnUiThread {
@@ -862,7 +1077,8 @@ class EditActivity : Activity(), DevelopHost {
                     g?.apply(pre, b.width, b.height, 0, b.height)
                     guideFor(pre, b.width, b.height, o)
                 } else null
-                saved = Processor.processAndSave(this, uri, o, d, g, gd)
+                saved = Processor.processAndSave(this, uri, o, d, g, gd, aiMasks["subject"],
+                    if (o.ai.bokeh > 0 && AiModel.DEPTH.ready(this)) try { depthFor(b) } catch (t: Throwable) { null } else null)
                 "Đã lưu: Pictures/LookExif/${saved!!.name}"
             } catch (t: Throwable) {
                 if (t is OutOfMemoryError) "Không đủ bộ nhớ để lưu đủ độ phân giải. Chọn lưu 8MP trong Cài đặt."
@@ -883,7 +1099,7 @@ class EditActivity : Activity(), DevelopHost {
     /** Hiện ảnh (đã cắt / xoay theo khung đang chọn). */
     private fun show(out: Bitmap) {
         var shown = try { Crop.apply(out, crop) } catch (t: Throwable) { out }
-        if (::dev.isInitialized && dev.p.vignette != 0 && out !== base) shown = Lens.vignette(if (shown === out) shown.copy(Bitmap.Config.ARGB_8888, true) else shown, dev.p.vignette)
+        if (::dev.isInitialized && dev.p.totalVignette != 0 && out !== base) shown = Lens.vignette(if (shown === out) shown.copy(Bitmap.Config.ARGB_8888, true) else shown, dev.p.totalVignette)
         val asp = shown.height.toFloat() / shown.width.coerceAtLeast(1)
         if (kotlin.math.abs(asp - previewAspect) > 0.01f) { previewAspect = asp; applyLayout() }
         val cur = shownBmp

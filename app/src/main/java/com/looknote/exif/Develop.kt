@@ -141,8 +141,32 @@ data class DevelopParams(
     // ----- ống kính -----
     val distortion: Int = 0, val keystoneV: Int = 0, val keystoneH: Int = 0,
     // ----- layer -----
-    val layers: List<Layer> = emptyList()
+    val layers: List<Layer> = emptyList(),
+    // ----- bộ lọc màu dựng sẵn (nhóm "Bộ lọc") -----
+    val filterId: String = "", val filterAmount: Int = 100
 ) {
+    /** Bộ lọc đang chọn, đã nhân theo mức mạnh. */
+    val filter: DevelopParams? get() = if (filterId.isEmpty() || filterAmount <= 0) null
+        else ColorFilters.byId(filterId)?.dev?.scaled(filterAmount / 100f)
+    /** Vignette tổng (người dùng + bộ lọc). */
+    val totalVignette get() = (vignette + (filter?.vignette ?: 0)).coerceIn(-100, 100)
+
+    /** Nhân các chỉnh sửa theo mức [k] 0..1 (dùng cho độ mạnh bộ lọc). */
+    fun scaled(k: Float): DevelopParams {
+        fun i(v: Int) = (v * k).roundToInt()
+        fun cv(c: FloatArray) = FloatArray(c.size) { j -> if (j % 2 == 0) c[j] else c[j - 1] + (c[j] - c[j - 1]) * k }
+        return copy(
+            exposure = exposure * k, contrast = i(contrast), brightness = i(brightness), saturation = i(saturation), vibrance = i(vibrance),
+            highlight = i(highlight), shadow = i(shadow), white = i(white), black = i(black), temp = i(temp), tint = i(tint),
+            lvIn0 = i(lvIn0), lvIn1 = 255 - i(255 - lvIn1), lvGamma = 1f + (lvGamma - 1f) * k, lvOut0 = i(lvOut0), lvOut1 = 255 - i(255 - lvOut1),
+            curveRgb = cv(curveRgb), curveLuma = cv(curveLuma), curveR = cv(curveR), curveG = cv(curveG), curveB = cv(curveB),
+            clarity = i(clarity), structure = i(structure), dehaze = i(dehaze),
+            cb = FloatArray(12) { j -> if (j % 3 == 0) cb[j] else cb[j] * k },
+            colors = colors.map { it.copy(dHue = it.dHue * k, dSat = it.dSat * k, dLight = it.dLight * k) },
+            skin = skin?.copy(uHue = skin.uHue * k, uSat = skin.uSat * k, uLight = skin.uLight * k, dHue = skin.dHue * k, dSat = skin.dSat * k, dLight = skin.dLight * k),
+            grain = i(grain), vignette = i(vignette), sharpen = i(sharpen))
+    }
+
     val lutOn get() = exposure != 0f || contrast != 0 || brightness != 0 || saturation != 0 || vibrance != 0 ||
         white != 0 || black != 0 || temp != 0 || tint != 0 ||
         lvIn0 != 0 || lvIn1 != 255 || lvGamma != 1f || lvOut0 != 0 || lvOut1 != 255 ||
@@ -152,7 +176,7 @@ data class DevelopParams(
     val detailOn get() = sharpen != 0 || nrLuma != 0 || nrColor != 0 || grain != 0 || structure != 0
     val lensOn get() = distortion != 0 || keystoneV != 0 || keystoneH != 0
     val layersOn get() = layers.any { it.on && it.opacity > 0 }
-    val on get() = lutOn || localOn || detailOn || lensOn || vignette != 0 || layersOn
+    val on get() = lutOn || localOn || detailOn || lensOn || vignette != 0 || layersOn || filter != null
 
     fun key(): String = toJson().toString()
 
@@ -169,6 +193,7 @@ data class DevelopParams(
         put("nrl", nrLuma); put("nrc", nrColor); put("gr", grain); put("grs", grainSize); put("vg", vignette)
         put("dist", distortion); put("kv", keystoneV); put("kh", keystoneH)
         put("layers", JSONArray().also { j -> layers.forEach { j.put(it.toJson()) } })
+        put("fid", filterId); put("fam", filterAmount)
     }
 
     companion object {
@@ -190,7 +215,8 @@ data class DevelopParams(
                 o.optInt("shp"), o.optDouble("shr", 1.0).toFloat(), o.optInt("sht", 1),
                 o.optInt("nrl"), o.optInt("nrc"), o.optInt("gr"), o.optInt("grs", 30), o.optInt("vg"),
                 o.optInt("dist"), o.optInt("kv"), o.optInt("kh"),
-                o.optJSONArray("layers")?.let { j -> (0 until j.length()).map { Layer.fromJson(j.getJSONObject(it)) } } ?: emptyList()
+                o.optJSONArray("layers")?.let { j -> (0 until j.length()).map { Layer.fromJson(j.getJSONObject(it)) } } ?: emptyList(),
+                o.optString("fid", ""), o.optInt("fam", 100)
             )
         }
     }
@@ -231,6 +257,7 @@ class MaskSpec(
             o.optJSONArray("s")?.let { j -> (0 until j.length()).map { Stroke.fromJson(j.getJSONObject(it)) } } ?: emptyList(),
             o.optBoolean("i"))
         val KINDS = listOf("brush" to "Cọ vẽ", "linear" to "Gradient thẳng", "radial" to "Gradient tròn",
+            "subject" to "AI: Chủ thể", "sam" to "AI: Chạm chọn",
             "skin" to "AI: Da", "person" to "AI: Người", "hair" to "AI: Tóc", "clothes" to "AI: Quần áo",
             "background" to "AI: Nền", "sky" to "Bầu trời",
             "color" to "Theo màu", "luma" to "Theo độ sáng", "all" to "Toàn ảnh")
@@ -250,6 +277,10 @@ class Layer(val name: String, val mask: MaskSpec, val dev: DevelopParams, val op
 
 /** Vẽ mask ra lưới (độ phân giải xem trước). [px] là ảnh đầu vào bước Develop, cùng kích thước. */
 object MaskRender {
+    /** Khoá tra mask AI: chủ thể dùng chung, SAM theo các điểm chạm. */
+    fun aiKey(m: MaskSpec) = if (m.kind == "subject") "subject"
+        else "sam:" + m.strokes.joinToString(";") { s -> "${s.pts.getOrElse(0) { 0f }},${s.pts.getOrElse(1) { 0f }},${if (s.erase) 0 else 1}" }
+
     fun render(m: MaskSpec, w: Int, h: Int, px: IntArray?, skin: SkinMap?): FloatArray {
         val out = FloatArray(w * h)
         when (m.kind) {
@@ -561,8 +592,22 @@ class DevelopGuide(val w: Int, val h: Int, val px: IntArray, val skin: SkinMap?)
     }
 
     private val masks = HashMap<String, FloatArray>()
+    /** Mask AI tính sẵn ở màn chỉnh: "subject" (BiRefNet), "sam:<điểm>" (SAM). */
+    var ai: Map<String, AiMask> = emptyMap()
+    fun clearMasks() = masks.clear()
+
     /** Mask của layer ở độ phân giải hướng dẫn (có lưu đệm). */
-    fun mask(m: MaskSpec): FloatArray = masks.getOrPut(m.toJson().toString()) { MaskRender.render(m, w, h, px, skin) }
+    fun mask(m: MaskSpec): FloatArray = masks.getOrPut(m.toJson().toString()) {
+        when (m.kind) {
+            "subject", "sam" -> {
+                val a = ai[MaskRender.aiKey(m)]
+                val out = if (a != null) FloatArray(w * h) { i -> AiTools.sample(a, (i % w + 0.5f) / w, (i / w + 0.5f) / h) } else FloatArray(w * h)
+                if (m.invert) for (i in out.indices) out[i] = 1f - out[i]
+                out
+            }
+            else -> MaskRender.render(m, w, h, px, skin)
+        }
+    }
 
     companion object {
         fun of(px: IntArray, w: Int, h: Int, skin: SkinMap?): DevelopGuide {
@@ -646,6 +691,8 @@ class DevelopGuide(val w: Int, val h: Int, val px: IntArray, val skin: SkinMap?)
 // =====================================================================
 
 class DevelopEngine(val p: DevelopParams, val guide: DevelopGuide?) {
+    /** Bộ lọc màu chạy trước các chỉnh sửa của người dùng. */
+    private val pre: DevelopEngine? = p.filter?.let { DevelopEngine(it.copy(vignette = 0), guide) }
     private val lut = DevelopLut.build(p)
     private val layerLuts = p.layers.filter { it.on && it.opacity > 0 }.map { it to DevelopLut.build(it.dev) }
     private val haze = if (p.dehaze != 0 && guide != null) guide.haze() else null
@@ -658,6 +705,7 @@ class DevelopEngine(val p: DevelopParams, val guide: DevelopGuide?) {
         if (p.sharpen != 0) m = max(m, ceil(2.5 * p.sharpRadius * max(0.5f, s)).toInt() + 1)
         if (p.nrLuma != 0) m = max(m, (2 * max(1f, s)).roundToInt() + 1)
         if (p.nrColor != 0) m = max(m, ((2 + p.nrColor / 100f * 6) * max(1f, s)).roundToInt() + 1)
+        pre?.let { m = max(m, it.margin(W)) }
         return m
     }
 
@@ -668,6 +716,7 @@ class DevelopEngine(val p: DevelopParams, val guide: DevelopGuide?) {
     fun process(band: IntArray, W: Int, H: Int, top: Int, rows: Int, bottom: Int, y0: Int) {
         val all = top + rows + bottom
         val s = W / 4000f
+        pre?.process(band, W, H, top, rows, bottom, y0)
         // 1. giảm nhiễu (cả dải, để bước sau có đệm sạch)
         if (p.nrLuma != 0 || p.nrColor != 0) Detail.denoise(band, W, all, p.nrLuma / 100f, p.nrColor / 100f, max(1f, s))
         // 2. theo điểm ảnh + theo vùng (chỉ phần chính... nhưng structure / sharpen cần đệm đã xử lý: làm cả dải)

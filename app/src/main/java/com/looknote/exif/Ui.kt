@@ -176,7 +176,9 @@ object Ui {
     }
 
     /** Giải mã sao cho chiều rộng không vượt quá [maxW] (tránh tràn bộ nhớ với ảnh 33MP). */
-    fun decodeMax(c: Context, u: Uri, maxW: Int, orientation: Int): Bitmap? {
+    fun decodeMax(c: Context, u: Uri, maxW: Int, orientation: Int, raw: RawParams? = null): Bitmap? {
+        // RAW (ARW...): giải mã bằng LibRaw, đã xoay theo hướng chụp
+        if (RawDecoder.isRaw(c, u)) return try { RawDecoder.decode(c, u, maxW, raw ?: RawParams()) } catch (t: Throwable) { null }
         val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         c.contentResolver.openInputStream(u)?.use { BitmapFactory.decodeStream(it, null, opts) }
         if (opts.outWidth <= 0) return null

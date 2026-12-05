@@ -44,6 +44,12 @@ interface DevelopHost {
     fun showMask(index: Int)
     fun currentStyle(name: String): StyleData
     fun applyStyle(s: StyleData)
+    /** Ảnh nhỏ (~180px) trước bước Develop để dựng ô xem trước bộ lọc. */
+    fun thumbSource(): Triple<IntArray, Int, Int>?
+    /** Chạm lên ảnh lấy toạ độ ảnh gốc (0..1). */
+    fun pickPoint(onPicked: (Float, Float) -> Unit)
+    /** Tính mask AI cho layer (chủ thể BiRefNet / SAM) rồi dựng lại ảnh. */
+    fun computeAiMask(spec: MaskSpec)
 }
 
 /**
@@ -60,6 +66,7 @@ class DevelopPanel(private val host: DevelopHost) {
 
     private fun dp(v: Int) = Ui.dp(c, v)
 
+    val filters = box()
     val color = box(); val tone = box(); val detail = box(); val lens = box(); val layers = box(); val styles = box()
 
     private fun box() = LinearLayout(c).apply { orientation = LinearLayout.VERTICAL }
@@ -67,7 +74,7 @@ class DevelopPanel(private val host: DevelopHost) {
     init { rebuildAll() }
 
     private fun rebuildAll() {
-        buildColor(); buildTone(); buildDetail(); buildLens(); buildLayers(); buildStyles()
+        buildFilters(); buildColor(); buildTone(); buildDetail(); buildLens(); buildLayers(); buildStyles()
     }
 
     private fun update(np: DevelopParams, render: Boolean = true) {
@@ -132,6 +139,64 @@ class DevelopPanel(private val host: DevelopHost) {
             row.addView(Ui.button(c, t, false, f), LinearLayout.LayoutParams(0, dp(36), 1f).apply { if (i < items.size - 1) rightMargin = dp(6) })
         }
         parent.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(6) })
+    }
+
+    // ---------------------------------------------------------------- BỘ LỌC MÀU
+
+    private var filterGroup = 0
+    private val thumbCache = java.util.concurrent.ConcurrentHashMap<String, android.graphics.Bitmap>()
+    private var thumbSrcKey = 0
+
+    fun buildFilters() {
+        val v = filters; v.removeAllViews()
+        v.addView(title("Bộ lọc màu"))
+        v.addView(note("Phong cách theo thể loại ảnh. Bộ lọc chạy trước các chỉnh sửa ở tab Màu / Tông, nên vẫn tinh chỉnh thêm được."))
+        val groups = ColorFilters.groups
+        chipRow(v, listOf("Tất cả") + groups, filterGroup) { filterGroup = it; buildFilters() }
+        val list = if (filterGroup == 0) ColorFilters.all else ColorFilters.all.filter { it.group == groups[filterGroup - 1] }
+        val src = host.thumbSource()
+        val key = src?.first?.let { System.identityHashCode(it) } ?: 0
+        if (key != thumbSrcKey) { thumbCache.clear(); thumbSrcKey = key }
+        val grid = LinearLayout(c).apply { orientation = LinearLayout.VERTICAL }
+        var row: LinearLayout? = null
+        val items = listOf<ColorFilter?>(null) + list
+        items.forEachIndexed { i, f ->
+            if (i % 3 == 0) { row = LinearLayout(c).apply { orientation = LinearLayout.HORIZONTAL }; grid.addView(row) }
+            val on = (f?.id ?: "") == p.filterId
+            val cell = LinearLayout(c).apply {
+                orientation = LinearLayout.VERTICAL; setPadding(dp(3), dp(3), dp(3), dp(3))
+                background = Ui.rounded(c, if (on) Ui.accent else Ui.field, 8)
+            }
+            val img = android.widget.ImageView(c).apply { scaleType = android.widget.ImageView.ScaleType.CENTER_CROP }
+            cell.addView(img, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(78)))
+            cell.addView(TextView(c).apply {
+                text = f?.name ?: "Không lọc"; textSize = 11f; maxLines = 1
+                setTextColor(if (on) Ui.onAccent else Ui.ink); setPadding(dp(2), dp(3), dp(2), 0)
+            })
+            cell.setOnClickListener(object : View.OnClickListener {
+                override fun onClick(v2: View?) { update(p.copy(filterId = f?.id ?: "")); buildFilters() }
+            })
+            row!!.addView(cell, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { setMargins(dp(3), dp(3), dp(3), dp(3)) })
+            if (src != null) {
+                val k = f?.id ?: ""
+                val cached = thumbCache[k]
+                if (cached != null) img.setImageBitmap(cached)
+                else Thread {
+                    val (px0, w, h) = src
+                    val px = px0.copyOf()
+                    try { if (f != null) DevelopEngine.applyAll(px, w, h, f.dev, DevelopGuide.of(px0, w, h, null)) } catch (t: Throwable) { }
+                    val b = android.graphics.Bitmap.createBitmap(px, w, h, android.graphics.Bitmap.Config.ARGB_8888)
+                    val vg = f?.dev?.vignette ?: 0
+                    val b2 = if (vg != 0) Lens.vignette(b.copy(android.graphics.Bitmap.Config.ARGB_8888, true), vg) else b
+                    thumbCache[k] = b2
+                    img.post { img.setImageBitmap(b2) }
+                }.start()
+            }
+        }
+        v.addView(grid)
+        if (p.filterId.isNotEmpty()) {
+            slider(v, "Độ mạnh bộ lọc", 0f, 100f, p.filterAmount.toFloat(), def = 100f, fmt = { "${it.roundToInt()}%" }) { x -> update(p.copy(filterAmount = x.roundToInt())) }
+        }
     }
 
     // ---------------------------------------------------------------- MÀU
@@ -376,8 +441,9 @@ class DevelopPanel(private val host: DevelopHost) {
                 "color" -> floatArrayOf(55f, 20f, 0f, 0f, 0f, 0f)
                 else -> L.mask.p
             }
-            setLayer(li, L.copy(mask = L.mask.copy(kind = kind, p = pr)))
+            setLayer(li, L.copy(mask = L.mask.copy(kind = kind, p = pr, strokes = if (kind == L.mask.kind) L.mask.strokes else emptyList())))
             stopDrawing(); buildLayers()
+            if (kind == "subject") host.computeAiMask(MaskSpec("subject"))
             if (maskShown) host.showMask(li)
         }
         when (L.mask.kind) {
@@ -415,6 +481,23 @@ class DevelopPanel(private val host: DevelopHost) {
                 slider(v, "Độ rộng dải màu", 5f, 60f, L.mask.p[1], def = 20f, fmt = { "${it.roundToInt()}°" }) { x ->
                     val pr = L.mask.p.copyOf(); pr[1] = x; setLayer(li, L.copy(mask = L.mask.copy(p = pr))); if (maskShown) host.showMask(li)
                 }
+            }
+            "subject" -> {
+                buttons(v, "Tính lại chủ thể AI" to { host.computeAiMask(L.mask) },
+                    (if (maskShown) "Ẩn mask" else "Xem mask") to { maskShown = !maskShown; host.showMask(if (maskShown) li else -1); buildLayers() })
+                v.addView(note("BiRefNet tách chủ thể chính (người, vật) với mép tóc chi tiết. Lần đầu cần tải mô hình ở tab AI."))
+            }
+            "sam" -> {
+                fun addPt(fg: Boolean) = host.pickPoint { x, y ->
+                    val cur = p.layers[li]
+                    val m2 = cur.mask.copy(strokes = cur.mask.strokes + Stroke(floatArrayOf(x, y), 0.01f, 1f, !fg))
+                    setLayer(li, cur.copy(mask = m2), render = false)
+                    host.computeAiMask(m2); buildLayers()
+                }
+                buttons(v, "＋ Chạm thêm vùng" to { addPt(true) }, "− Chạm bớt vùng" to { addPt(false) })
+                buttons(v, "Xóa các điểm" to { setLayer(li, L.copy(mask = L.mask.copy(strokes = emptyList()))); buildLayers() },
+                    (if (maskShown) "Ẩn mask" else "Xem mask") to { maskShown = !maskShown; host.showMask(if (maskShown) li else -1); buildLayers() })
+                v.addView(note("${L.mask.strokes.size} điểm. SAM 2.1 chọn vật thể theo điểm chạm (áo, xe, hoa, cây...). Lần đầu cần tải mô hình ở tab AI."))
             }
             "luma" -> {
                 buttons(v, (if (maskShown) "Ẩn mask" else "Xem mask") to { maskShown = !maskShown; host.showMask(if (maskShown) li else -1); buildLayers() })
