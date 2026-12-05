@@ -823,8 +823,25 @@ class EditActivity : Activity(), DevelopHost, AiHost {
         val needDepth = (o.relight > 0 || o.relightBg > 0) && AiModel.DEPTH.ready(this)
         val d = if (needDepth) try { depthFor(b) } catch (t: Throwable) { null } else null
         val sm = skinMap
+        val pose = if (o.poseOn) poseFor(b) else emptyList()
+        val sky = if (PostAi.isPhotoSky(o.sky)) try { PostAi.loadSky(this, o.sky) } catch (t: Throwable) { null } else null
         return PostAi.Ctx(d, aiMasks["subject"], sm?.person?.let { AiMask(sm.w, sm.h, it) },
-            PostAi.normFaces(faces ?: emptyList(), b.width, b.height))
+            PostAi.normFaces(faces ?: emptyList(), b.width, b.height), pose, sky)
+    }
+
+    private var poseCache: Pair<Int, List<FloatArray>>? = null
+    private fun poseFor(b: Bitmap): List<FloatArray> {
+        val key = System.identityHashCode(b)
+        poseCache?.let { if (it.first == key) return it.second }
+        val r = try { PoseFinder.detect(this, b) } catch (t: Throwable) { emptyList() }
+        poseCache = key to r
+        return r
+    }
+
+    override fun pickSky() {
+        val i = Intent(Intent.ACTION_GET_CONTENT).apply { type = "image/*"; addCategory(Intent.CATEGORY_OPENABLE) }
+        try { startActivityForResult(Intent.createChooser(i, "Chọn ảnh bầu trời"), REQ_SKY) }
+        catch (t: Throwable) { Ui.toast(this, "Không mở được thư viện ảnh") }
     }
 
     private fun depthFor(b: Bitmap): AiMask {
@@ -1172,6 +1189,19 @@ class EditActivity : Activity(), DevelopHost, AiHost {
             }
             return
         }
+        if (requestCode == REQ_SKY && resultCode == RESULT_OK) {
+            val u = data?.data ?: return
+            worker.execute {
+                val ok = try {
+                    contentResolver.openInputStream(u)?.use { inp -> java.io.File(filesDir, "sky_custom.jpg").outputStream().use { inp.copyTo(it) } } != null
+                } catch (t: Throwable) { false }
+                runOnUiThread {
+                    if (!ok) { Ui.toast(this, "Không đọc được ảnh trời"); return@runOnUiThread }
+                    setAiOps(ai.copy(sky = PostAi.SKY_CUSTOM), false)
+                }
+            }
+            return
+        }
         if (requestCode == REQ_REF && resultCode == RESULT_OK) {
             val u = data?.data ?: return
             refInfo.text = "Đang đọc ảnh mẫu..."
@@ -1210,5 +1240,5 @@ class EditActivity : Activity(), DevelopHost, AiHost {
 
     private fun dp(v: Int) = Ui.dp(this, v)
 
-    companion object { private const val REQ_CROP = 71; private const val REQ_REF = 72; private const val REQ_TASTE = 73 }
+    companion object { private const val REQ_CROP = 71; private const val REQ_REF = 72; private const val REQ_TASTE = 73; private const val REQ_SKY = 74 }
 }

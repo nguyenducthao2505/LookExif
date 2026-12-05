@@ -183,9 +183,11 @@ object Processor {
                     val pp = IntArray(prev.width * prev.height); prev.getPixels(pp, 0, prev.width, 0, 0, prev.width, prev.height)
                     AiTools.depth(c, pp, prev.width, prev.height)
                 } catch (t: Throwable) { null } else null
+                val pose = if (prev != null && o.ai.poseOn) try { PoseFinder.detect(c, prev) } catch (t: Throwable) { emptyList() } else emptyList()
+                val sky = if (PostAi.isPhotoSky(o.ai.sky)) try { PostAi.loadSky(c, o.ai.sky) } catch (t: Throwable) { null } else null
                 val pw = prev?.width ?: 1; val ph = prev?.height ?: 1
                 prev?.recycle()
-                PostAi.Ctx(d, subject0, person, PostAi.normFaces(faces, pw, ph))
+                PostAi.Ctx(d, subject0, person, PostAi.normFaces(faces, pw, ph), pose, sky)
             }
             PostAi.apply(px, w, h, o.ai, ctx)
             work.setPixels(px, 0, w, 0, 0, w, h)

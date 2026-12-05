@@ -19,6 +19,8 @@ interface AiHost {
     fun pickPoint(onPicked: (Float, Float) -> Unit)
     fun computeAiMask(spec: MaskSpec)
     fun runBg(label: String, job: () -> Unit)
+    /** Chọn ảnh bầu trời của bạn từ thư viện. */
+    fun pickSky()
 }
 
 /** Tab AI: tải mô hình, giảm nhiễu AI, xóa vật thể, tách chủ thể, xóa phông. */
@@ -123,14 +125,20 @@ class AiPanel(private val host: AiHost) {
         slider("Tối nền", ai.relightBg) { x -> need(AiModel.DEPTH) { host.setAiOps(host.aiOps().copy(relightBg = x), false) } }
         slider("Màu ánh sáng", (ai.relightWarm + 100) / 2, { val k = it * 2 - 100; if (k > 0) "ấm +$k" else if (k < 0) "lạnh $k" else "trung tính" }) { x ->
             host.setAiOps(host.aiOps().copy(relightWarm = x * 2 - 100), false) }
+        slider("Chống quầng sáng", ai.dehalo) { x -> host.setAiOps(host.aiOps().copy(dehalo = x), false) }
 
         v.addView(title("Mặt & dáng người"))
         v.addView(note("Theo khuôn mặt nhận diện được. Làm mịn da và xóa mụn nằm ở tab Cơ bản → Da."))
         slider("Ánh sáng mặt", ai.faceLight) { x -> host.setAiOps(host.aiOps().copy(faceLight = x), false) }
         slider("Sáng mắt", ai.eyes) { x -> host.setAiOps(host.aiOps().copy(eyes = x), false) }
         slider("Trắng răng", ai.teeth) { x -> host.setAiOps(host.aiOps().copy(teeth = x), false) }
-        slider("Thon gọn dáng", ai.slim) { x -> host.setAiOps(host.aiOps().copy(slim = x), false) }
-        v.addView(note("Thon gọn dùng mask người; nền sát người có thể hơi méo nếu kéo quá 50%."))
+        slider("Bóp mặt (V-line)", ai.faceSlim) { x -> host.setAiOps(host.aiOps().copy(faceSlim = x), false) }
+        slider("Thon bắp tay", ai.arms) { x -> host.setAiOps(host.aiOps().copy(arms = x), false) }
+        slider("Thon eo", ai.waist) { x -> host.setAiOps(host.aiOps().copy(waist = x), false) }
+        slider("Thon chân", ai.legs) { x -> host.setAiOps(host.aiOps().copy(legs = x), false) }
+        slider("Thon gọn toàn thân", ai.slim) { x -> host.setAiOps(host.aiOps().copy(slim = x), false) }
+        v.addView(note("Tay, eo, chân dò theo 33 điểm khớp cơ thể (chỉ chỉnh phần thấy rõ). Nền sát người có thể hơi cong " +
+            "nếu kéo quá 60% — nhìn đường thẳng (cửa, cột) phía sau để kiểm tra."))
 
         v.addView(title("Thay bầu trời"))
         v.addView(note("Tự nhận vùng trời (nối với mép trên ảnh), thay bằng trời mới và hoà màu tiền cảnh theo."))
@@ -142,6 +150,8 @@ class AiPanel(private val host: AiHost) {
             skyRow.addView(b, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(34)).apply { rightMargin = dp(6) })
         }
         v.addView(skyScroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(4) })
+        buttons("🖼 Chọn ảnh trời của bạn" to { host.pickSky() })
+        v.addView(note("📷 = ảnh trời chụp thật (giấy phép CC0, kèm sẵn trong app). Ảnh trời của bạn nên là ảnh chỉ có trời, không lẫn cây / nhà."))
         slider("Mức thay trời", ai.skyAmt) { x -> host.setAiOps(host.aiOps().copy(skyAmt = x), false) }
 
         v.addView(title("Phục hồi ảnh cũ"))
