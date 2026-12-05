@@ -101,7 +101,7 @@ class SprocketView(c: Context) : View(c) {
 /** Các thành phần giao diện kiểu máy ảnh phim. */
 object Film {
     /** Chữ khắc trên nóc máy: đậm, hẹp, giãn chữ. */
-    val display: Typeface = Typeface.create("sans-serif-condensed", Typeface.BOLD)
+    val display: Typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
     /** Số kiểu bộ đếm khung phim. */
     val mono: Typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
 
@@ -152,24 +152,8 @@ object Film {
     }
 
     /** Tiêu đề nhóm kiểu số khung trên mép phim: "02 ─ KHUNG ẢNH ───". */
-    fun sectionHeader(c: Context, no: Int, title: String): View {
-        val row = LinearLayout(c).apply {
-            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(c, 2), dp(c, 18), 0, dp(c, 4))
-        }
-        row.addView(TextView(c).apply {
-            text = String.format("%02d", no); textSize = 11f; typeface = Film.mono; setTextColor(Ui.accent)
-        })
-        row.addView(TextView(c).apply {
-            text = title.uppercase(); textSize = 12.5f; typeface = Film.display; letterSpacing = 0.14f
-            setTextColor(Ui.ink); setPadding(dp(c, 8), 0, dp(c, 10), 0)
-        })
-        row.addView(View(c).apply { setBackgroundColor(Ui.line) },
-            LinearLayout.LayoutParams(0, dp(c, 1), 1f))
-        return row
-    }
+    fun sectionHeader(c: Context, no: Int, title: String): View = Lum.header(c, title, false)
 
-    /** Dải thông báo có vạch màu bên trái. */
     fun banner(c: Context, text: CharSequence, warn: Boolean = true): View {
         val box = LinearLayout(c).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -189,7 +173,7 @@ object Film {
 
     /** Tô nút dạng chọn (bật = màu hổ phách, chữ tối). */
     fun paintChip(c: Context, b: TextView, on: Boolean) {
-        b.background = Ui.rounded(c, if (on) Ui.accent else Ui.field, 12, if (on) 0 else Ui.line)
+        b.background = Ui.rounded(c, if (on) Ui.accent else Ui.field, 18, 0)
         b.setTextColor(if (on) Ui.onAccent else Ui.ink)
     }
 }

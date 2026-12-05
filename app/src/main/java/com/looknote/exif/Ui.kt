@@ -20,17 +20,17 @@ import android.widget.Toast
 
 /** Màu sắc và các hàm dựng giao diện dùng chung. */
 object Ui {
-    // giao diện tối kiểu thân máy ảnh phim: đen ấm, chữ màu kem, điểm nhấn hổ phách như hộp phim.
-    // Nền gần trung tính để mắt vẫn đánh giá màu ảnh chính xác.
-    val bg = Color.parseColor("#141210")
-    val card = Color.parseColor("#1E1B17")
-    val field = Color.parseColor("#29251F")
-    val ink = Color.parseColor("#F2EADB")
-    val mute = Color.parseColor("#A0957F")
-    val accent = Color.parseColor("#F0A23B")
-    val onAccent = Color.parseColor("#1A140C")
-    val accentSoft = Color.parseColor("#33271A")
-    val line = Color.parseColor("#3D362C")
+    // giao diện tối trung tính kiểu phần mềm chỉnh ảnh chuyên nghiệp: nền than chì, chữ trắng ngà,
+    // điểm nhấn xanh tím; nền xám trung tính để mắt đánh giá màu ảnh chính xác.
+    val bg = Color.parseColor("#111214")
+    val card = Color.parseColor("#1A1B1E")
+    val field = Color.parseColor("#24262A")
+    val ink = Color.parseColor("#ECEDEF")
+    val mute = Color.parseColor("#8B8F97")
+    val accent = Color.parseColor("#6C7CFF")
+    val onAccent = Color.parseColor("#FFFFFF")
+    val accentSoft = Color.parseColor("#252A4A")
+    val line = Color.parseColor("#2C2E33")
     val danger = Color.parseColor("#E5484D")
 
     /** Thanh trạng thái tối, chữ sáng. */

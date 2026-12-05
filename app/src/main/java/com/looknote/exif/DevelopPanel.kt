@@ -84,10 +84,7 @@ class DevelopPanel(private val host: DevelopHost) {
 
     // ---------------------------------------------------------------- helpers
 
-    private fun title(t: String) = TextView(c).apply {
-        text = t.uppercase(); textSize = 12f; typeface = Film.display; letterSpacing = 0.1f
-        setTextColor(Ui.accent); setPadding(dp(2), dp(14), 0, dp(2))
-    }
+    private fun title(t: String) = Lum.header(c, t)
 
     private fun note(t: String) = TextView(c).apply { text = t; textSize = 11.5f; setTextColor(Ui.mute); setPadding(dp(2), dp(2), 0, dp(4)) }
 

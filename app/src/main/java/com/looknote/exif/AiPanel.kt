@@ -30,10 +30,7 @@ class AiPanel(private val host: AiHost) {
     private var brush = 0.04f
     var status: TextView? = null
 
-    private fun title(t: String) = TextView(c).apply {
-        text = t.uppercase(); textSize = 12f; typeface = Film.display; letterSpacing = 0.1f
-        setTextColor(Ui.accent); setPadding(dp(2), dp(14), 0, dp(2))
-    }
+    private fun title(t: String) = Lum.header(c, t)
     private fun note(t: String) = TextView(c).apply { text = t; textSize = 11.5f; setTextColor(Ui.mute); setPadding(dp(2), dp(2), 0, dp(4)) }
 
     private fun buttons(vararg items: Pair<String, () -> Unit>) {

@@ -109,6 +109,8 @@ class EditActivity : Activity(), DevelopHost, AiHost {
     private lateinit var blemishBox: CheckBox
     private val tabBoxes = ArrayList<LinearLayout>()
     private val tabBtns = ArrayList<Button>()
+    private val navItems = ArrayList<LinearLayout>()
+    private lateinit var navBar: HorizontalScrollView
     private var tab = 0
     /** Ảnh xem trước trước bước Develop (để ống hút đọc màu). */
     private var preDev: IntArray? = null
@@ -160,19 +162,20 @@ class EditActivity : Activity(), DevelopHost, AiHost {
         bar.addView(Film.iconButton(this, IconDrawable.Kind.BACK, null) { finish() },
             LinearLayout.LayoutParams(dp(44), dp(40)).apply { rightMargin = dp(10) })
         bar.addView(TextView(this).apply {
-            text = "CHỈNH ẢNH"
-            textSize = 17f
-            typeface = Film.display
-            letterSpacing = 0.1f
-            setTextColor(Ui.ink)
+            text = try { Ui.displayName(this@EditActivity, u) } catch (t: Throwable) { "Chỉnh ảnh" }
+            textSize = 14f; typeface = Film.display; setTextColor(Ui.mute); maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.MIDDLE
         }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        saveBtn = Ui.button(this, "Lưu ảnh", true) { save() }
-        bar.addView(saveBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(40)))
+        compareBtn = Ui.button(this, "◐ Trước/sau", false) { toggleCompare() }
+        bar.addView(compareBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(38)).apply { rightMargin = dp(8) })
+        saveBtn = Ui.button(this, "Xuất ảnh", true) { save() }
+        saveBtn.background = Ui.rounded(this, Ui.accent, 20)
+        bar.addView(saveBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(38)))
         root.addView(bar)
 
         body = LinearLayout(this)
         root.addView(body, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
-        zoom = ZoomView(this).apply { setBackgroundColor(Color.parseColor("#0D0B09")) }
+        zoom = ZoomView(this).apply { setBackgroundColor(Color.parseColor("#0B0C0D")) }
 
         // ----- Bảng điều khiển -----
         panelScroll = ScrollView(this)
@@ -184,10 +187,8 @@ class EditActivity : Activity(), DevelopHost, AiHost {
 
         // công cụ xem
         val viewRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        compareBtn = Ui.button(this, "So sánh: Tắt", false) { toggleCompare() }
         clipBtn = Ui.button(this, "Vùng cháy: Tắt", false) { toggleClip() }
-        viewRow.addView(compareBtn, LinearLayout.LayoutParams(0, dp(38), 1f).apply { rightMargin = dp(6) })
-        viewRow.addView(clipBtn, LinearLayout.LayoutParams(0, dp(38), 1f))
+        viewRow.addView(clipBtn, LinearLayout.LayoutParams(0, dp(34), 1f))
         panel.addView(viewRow)
         histView = HistogramView(this)
         panel.addView(histView, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(84)).apply { topMargin = dp(8) })
@@ -319,23 +320,32 @@ class EditActivity : Activity(), DevelopHost, AiHost {
             basicBox.addView(ch)
         }
         dev = DevelopPanel(this)
-        val tabRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        val tabScroll = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(tabRow) }
         aiPanel = AiPanel(this)
         aiPanel.build()
-        val names = listOf("Cơ bản", "Bộ lọc", "Màu", "Tông", "Chi tiết", "Ống kính", "Layer", "AI", "Style")
-        tabBoxes += basicBox; tabBoxes += dev.filters; tabBoxes += dev.color; tabBoxes += dev.tone; tabBoxes += dev.detail
-        tabBoxes += dev.lens; tabBoxes += dev.layers; tabBoxes += aiPanel.box; tabBoxes += dev.styles
-        names.forEachIndexed { i, n ->
-            val b = Ui.button(this, n, false) { selectTab(i) }
-            tabBtns += b
-            tabRow.addView(b, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(36)).apply { rightMargin = dp(6) })
+        // danh mục công cụ ở đáy màn hình (Ống kính gộp vào Chi tiết)
+        val names = listOf("✦" to "Bộ lọc", "◎" to "Cơ bản", "◑" to "Màu", "◐" to "Tông", "✧" to "Chi tiết", "▤" to "Layer", "✺" to "AI", "★" to "Style")
+        val lensWrap = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; addView(dev.detail); addView(dev.lens) }
+        tabBoxes += dev.filters; tabBoxes += basicBox; tabBoxes += dev.color; tabBoxes += dev.tone; tabBoxes += lensWrap
+        tabBoxes += dev.layers; tabBoxes += aiPanel.box; tabBoxes += dev.styles
+        Lum.attach(basicBox, "basic"); Lum.attach(dev.color, "color"); Lum.attach(dev.tone, "tone")
+        Lum.attach(dev.detail, "detail"); Lum.attach(dev.lens, "lens"); Lum.attach(dev.layers, "layers", true)
+        Lum.attach(aiPanel.box, "ai", true); Lum.attach(dev.styles, "styles", true); Lum.attach(dev.filters, "filters", true)
+        Lum.attach(rawBox, "raw", true)
+        val navRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_HORIZONTAL }
+        navBar = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false; isFillViewport = true; addView(navRow)
+            setBackgroundColor(Ui.card); setPadding(dp(4), dp(4), dp(4), dp(6))
         }
-        panel.addView(tabScroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) })
+        names.forEachIndexed { i, (ic, n) ->
+            val item = Lum.navItem(this, ic, n) { selectTab(i) }
+            navItems += item
+            navRow.addView(item, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { rightMargin = dp(2) })
+        }
         for (bx in tabBoxes) panel.addView(bx)
-        selectTab(0)
+        selectTab(1)
 
         applyLayout()
+        root.addView(navBar)
         setContentView(root)
         updateLabels()
         styleChips()
@@ -396,7 +406,7 @@ class EditActivity : Activity(), DevelopHost, AiHost {
     }
 
     private var sectionNo = 0
-    private fun sectionTitle(t: String) = Film.sectionHeader(this, ++sectionNo, t)
+    private fun sectionTitle(t: String) = Lum.header(this, t)
 
     private fun label() = TextView(this).apply {
         textSize = 13f; setTextColor(Ui.ink); setPadding(dp(2), dp(8), 0, 0)
@@ -468,7 +478,8 @@ class EditActivity : Activity(), DevelopHost, AiHost {
 
     private fun toggleCompare() {
         compareOn = !compareOn
-        compareBtn.text = if (compareOn) "So sánh: Bật" else "So sánh: Tắt"
+        compareBtn.text = "◐ Trước/sau"
+        Film.paintChip(this, compareBtn, compareOn)
         zoom.setCompare(if (compareOn && processed != null) croppedBase() else null)
     }
 
@@ -594,13 +605,14 @@ class EditActivity : Activity(), DevelopHost, AiHost {
     // ================================================================ Develop
 
     private fun selectTab(i: Int) {
-        if (tab == 6 && i != 6) { dev.stopDrawing(); showMask(-1) }
-        if (tab == 7 && i != 7 && zoom.penMode) { eraseMode(false, eraseSize); aiPanel.build() }
+        if (tab == 5 && i != 5) { dev.stopDrawing(); showMask(-1) }
+        if (tab == 6 && i != 6 && zoom.penMode) { eraseMode(false, eraseSize); aiPanel.build() }
         tab = i
         tabBoxes.forEachIndexed { k, v -> v.visibility = if (k == i) android.view.View.VISIBLE else android.view.View.GONE }
-        tabBtns.forEachIndexed { k, b -> Film.paintChip(this, b, k == i) }
-        if (i == 8) dev.buildStyles()
-        if (i == 1) dev.buildFilters()
+        navItems.forEachIndexed { k, b -> Lum.paintNav(b, k == i) }
+        if (i == 7) dev.buildStyles()
+        if (i == 0) dev.buildFilters()
+        panelScroll.scrollTo(0, 0)
     }
 
     override val activity: Activity get() = this
