@@ -1,0 +1,326 @@
+package com.looknote.exif
+
+import kotlin.math.abs
+import kotlin.math.exp
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.pow
+
+/**
+ * Các công cụ AI sau bước màu: Relight (chiếu sáng lại theo độ sâu), mặt & dáng người,
+ * thay bầu trời; và phục hồi ảnh cũ (chạy đầu chuỗi).
+ */
+object PostAi {
+
+    /** Dữ liệu dùng chung: bản đồ độ sâu, mask chủ thể / người, khuôn mặt (toạ độ 0..1). */
+    class Ctx(val depth: AiMask?, val subject: AiMask?, val person: AiMask?, val faces: List<FaceRegion>)
+
+    /** Đưa khuôn mặt về toạ độ 0..1 (để dùng ở mọi độ phân giải). */
+    fun normFaces(f: List<FaceRegion>, w: Int, h: Int): List<FaceRegion> {
+        val sx = 1f / w; val sy = 1f / h
+        fun e(x: Ellipse) = Ellipse(x.cx * sx, x.cy * sy, x.rx * sx, x.ry * sy)
+        return f.map { r ->
+            FaceRegion(r.left * sx, r.top * sy, r.right * sx, r.bottom * sy, r.exclude.map(::e), r.eyes.map(::e), r.mouth?.let(::e))
+        }
+    }
+
+    // ---------- sRGB <-> tuyến tính ----------
+    private val toLin = FloatArray(256) { i -> val v = i / 255f; if (v <= 0.04045f) v / 12.92f else ((v + 0.055f) / 1.055f).pow(2.4f) }
+    private val toSrgb = FloatArray(4097) { i ->
+        val v = i / 4096f
+        (if (v <= 0.0031308f) v * 12.92f else 1.055f * v.pow(1f / 2.4f) - 0.055f) * 255f
+    }
+    private fun enc(v: Float): Int = toSrgb[(v.coerceIn(0f, 1f) * 4096f).toInt()].toInt().coerceIn(0, 255)
+    private fun pack(a: Int, r: Float, g: Float, b: Float) = (a shl 24) or (enc(r) shl 16) or (enc(g) shl 8) or enc(b)
+    /** Vai mềm cho vùng sáng: không cháy khi tăng sáng. */
+    private fun shoulder(x: Float) = if (x < 0.8f) x else 0.8f + 0.2f * (1f - exp(-(x - 0.8f) / 0.2f))
+    private fun smooth(t: Float) = t.coerceIn(0f, 1f).let { it * it * (3 - 2 * it) }
+
+    private fun at(m: AiMask?, fx: Float, fy: Float): Float = if (m == null) 0f else AiTools.sample(m, fx, fy)
+
+    fun apply(px: IntArray, w: Int, h: Int, o: AiOps, ctx: Ctx) {
+        if (o.sky > 0) sky(px, w, h, o.sky, o.skyAmt / 100f, ctx)
+        if (o.relight > 0 || o.relightBg > 0) relight(px, w, h, o, ctx)
+        if (o.faceLight > 0 || o.eyes > 0 || o.teeth > 0) face(px, w, h, o, ctx.faces)
+        if (o.slim > 0) slim(px, w, h, o.slim / 100f, ctx)
+    }
+
+    // ================= Relight =================
+    /** Trọng số chủ thể 0..1 theo mask chủ thể / người và độ sâu. */
+    private fun subjectWeight(ctx: Ctx, o: AiOps): (Float, Float) -> Float {
+        val sub = ctx.subject ?: ctx.person
+        val d = ctx.depth
+        val focus = if (d != null) AiTools.focusDepth(d, o, sub) else 0f
+        return { fx, fy ->
+            val s = at(sub, fx, fy)
+            if (d == null) s
+            else {
+                // vật càng gần (giá trị độ sâu càng lớn) càng được chiếu sáng; nền xa tối dần
+                val near = smooth((at(d, fx, fy) - (focus - 0.18f)) / 0.22f)
+                if (sub != null) max(s, near * 0.6f) else near
+            }
+        }
+    }
+
+    fun relight(px: IntArray, w: Int, h: Int, o: AiOps, ctx: Ctx) {
+        if (ctx.depth == null && ctx.subject == null && ctx.person == null) return
+        val wf = subjectWeight(ctx, o)
+        val gS = 2f.pow(o.relight / 100f * 1.1f)        // tối đa ~ +1,1 EV cho chủ thể
+        val gB = 2f.pow(-o.relightBg / 100f * 1.3f)     // tối đa ~ -1,3 EV cho nền
+        val warm = o.relightWarm / 100f
+        for (y in 0 until h) {
+            val fy = (y + 0.5f) / h
+            for (x in 0 until w) {
+                val i = y * w + x; val c = px[i]
+                val wt = wf((x + 0.5f) / w, fy)
+                val g = gB + (gS - gB) * wt
+                if (abs(g - 1f) < 0.003f && abs(warm) < 0.01f) continue
+                var r = toLin[(c shr 16) and 255]; var gg = toLin[(c shr 8) and 255]; var b = toLin[c and 255]
+                val l = 0.2126f * r + 0.7152f * gg + 0.0722f * b
+                val nl = shoulder(l * g)
+                val k = if (l > 1e-5f) nl / l else g
+                r *= k; gg *= k; b *= k
+                if (warm != 0f) { val t = warm * wt * 0.10f; r *= 1f + t; b *= 1f - t }
+                px[i] = pack(c ushr 24, r, gg, b)
+            }
+        }
+    }
+
+    // ================= Mặt =================
+    private fun ell(e: Ellipse, x: Float, y: Float): Float {
+        val dx = (x - e.cx) / max(1e-4f, e.rx); val dy = (y - e.cy) / max(1e-4f, e.ry)
+        val d = dx * dx + dy * dy
+        return if (d >= 1f) 0f else (1f - d).let { it * it }
+    }
+
+    fun face(px: IntArray, w: Int, h: Int, o: AiOps, faces: List<FaceRegion>) {
+        if (faces.isEmpty()) return
+        val fl = o.faceLight / 100f; val ey = o.eyes / 100f; val te = o.teeth / 100f
+        for (f in faces) {
+            // vùng làm việc: khung mặt nới rộng
+            val x0 = ((f.left - f.width * 0.15f) * w).toInt().coerceIn(0, w - 1)
+            val x1 = ((f.right + f.width * 0.15f) * w).toInt().coerceIn(0, w - 1)
+            val y0 = ((f.top - f.height * 0.15f) * h).toInt().coerceIn(0, h - 1)
+            val y1 = ((f.bottom + f.height * 0.1f) * h).toInt().coerceIn(0, h - 1)
+            val faceE = Ellipse((f.left + f.right) / 2, (f.top + f.bottom) / 2 + f.height * 0.05f, f.width * 0.62f, f.height * 0.66f)
+            val eyes = f.eyes.map { Ellipse(it.cx, it.cy, it.rx * 1.1f, it.ry * 1.3f) }
+            val mouth = f.mouth?.let { Ellipse(it.cx, it.cy, it.rx * 0.8f, it.ry * 0.7f) }
+            for (y in y0..y1) {
+                val fy = (y + 0.5f) / h
+                for (x in x0..x1) {
+                    val fx = (x + 0.5f) / w
+                    val i = y * w + x; val c = px[i]
+                    var r = toLin[(c shr 16) and 255]; var g = toLin[(c shr 8) and 255]; var b = toLin[c and 255]
+                    var changed = false
+                    if (fl > 0f) {
+                        val wt = ell(faceE, fx, fy)
+                        if (wt > 0f) {
+                            // ánh sáng mềm chiếu vào mặt: tăng sáng tầng giữa, giữ vùng sáng
+                            val l = 0.2126f * r + 0.7152f * g + 0.0722f * b
+                            val k = 1f + fl * 0.55f * wt
+                            val nl = shoulder(l * k); val m = if (l > 1e-5f) nl / l else k
+                            r *= m; g *= m; b *= m; changed = true
+                        }
+                    }
+                    if (ey > 0f) for (e in eyes) {
+                        val wt = ell(e, fx, fy)
+                        if (wt <= 0f) continue
+                        val l = 0.2126f * r + 0.7152f * g + 0.0722f * b
+                        // lòng trắng: bớt đỏ, sáng hơn; tròng mắt: tăng sáng nhẹ và độ tương phản
+                        if (l > 0.18f && r > g) { val t = ey * wt * 0.6f; r -= (r - g) * t }
+                        val k = 1f + ey * wt * (if (l > 0.25f) 0.30f else 0.45f)
+                        r *= k; g *= k; b *= k; changed = true
+                    }
+                    if (te > 0f && mouth != null) {
+                        val wt = ell(mouth, fx, fy)
+                        if (wt > 0f) {
+                            val l = 0.2126f * r + 0.7152f * g + 0.0722f * b
+                            val mx = max(r, max(g, b)); val mn = min(r, min(g, b))
+                            val sat = if (mx > 1e-4f) (mx - mn) / mx else 0f
+                            // răng: sáng, ít bão hòa, ngả vàng (không đụng môi đỏ đậm)
+                            if (l > 0.12f && sat < 0.45f && r >= b) {
+                                val t = te * wt * smooth((0.45f - sat) / 0.2f)
+                                r += (l - r) * t * 0.7f; g += (l - g) * t * 0.7f; b += (l - b) * t * 0.7f
+                                val k = 1f + t * 0.18f
+                                r *= k; g *= k; b *= k; changed = true
+                            }
+                        }
+                    }
+                    if (changed) px[i] = pack(c ushr 24, r, g, b)
+                }
+            }
+        }
+    }
+
+    // ================= Thon gọn dáng người =================
+    fun slim(px: IntArray, w: Int, h: Int, amount: Float, ctx: Ctx) {
+        val m = ctx.subject ?: ctx.person ?: return
+        val s = amount * 0.08f
+        // tâm và nửa bề ngang người theo từng hàng (đo trên mask)
+        val cx = FloatArray(h) { -1f }; val hw = FloatArray(h)
+        val steps = min(w, 400)
+        for (y in 0 until h) {
+            val fy = (y + 0.5f) / h
+            var lo = -1; var hi = -1
+            for (k in 0 until steps) if (at(m, (k + 0.5f) / steps, fy) > 0.5f) { if (lo < 0) lo = k; hi = k }
+            if (lo >= 0) { cx[y] = (lo + hi + 1) / 2f / steps * w; hw[y] = max(4f, (hi - lo + 1) / 2f / steps * w) }
+        }
+        // làm mượt theo chiều dọc để mép không răng cưa
+        val win = max(2, h / 60)
+        val scx = FloatArray(h); val shw = FloatArray(h); val has = BooleanArray(h)
+        for (y in 0 until h) {
+            var a = 0f; var b = 0f; var n = 0
+            for (yy in max(0, y - win)..min(h - 1, y + win)) if (cx[yy] >= 0f) { a += cx[yy]; b += hw[yy]; n++ }
+            if (n > win / 2) { scx[y] = a / n; shw[y] = b / n; has[y] = true }
+        }
+        // mặt: thu nhẹ hơn để không méo
+        val row = IntArray(w)
+        for (y in 0 until h) {
+            if (!has[y]) continue
+            val fy = (y + 0.5f) / h
+            val onFace = ctx.faces.any { fy in it.top..it.bottom }
+            val ss = if (onFace) s * 0.3f else s
+            val c0 = scx[y]; val half = shw[y]
+            System.arraycopy(px, y * w, row, 0, w)
+            val xa = max(0, (c0 - half * 2.2f).toInt()); val xb = min(w - 1, (c0 + half * 2.2f).toInt())
+            for (x in xa..xb) {
+                val d = (x - c0) / half
+                val ad = abs(d)
+                // trong thân: lấy điểm xa tâm hơn (co vào); ngoài thân giảm dần về 0 ở 2 lần bề ngang
+                val bump = if (ad <= 1f) 1f else 1f - smooth((ad - 1f) / 1.1f)
+                val sx = (x + ss * (x - c0) * bump).coerceIn(0f, w - 1f)
+                val i0 = sx.toInt(); val i1 = min(w - 1, i0 + 1); val t = sx - i0
+                val p0 = row[i0]; val p1 = row[i1]
+                fun mix(sh: Int) = ((((p0 shr sh) and 255) * (1 - t) + ((p1 shr sh) and 255) * t) + 0.5f).toInt().coerceIn(0, 255)
+                px[y * w + x] = (p0 and -0x1000000) or (mix(16) shl 16) or (mix(8) shl 8) or mix(0)
+            }
+        }
+    }
+
+    // ================= Thay bầu trời =================
+    val SKIES = listOf("Tắt", "Trời xanh", "Mây trắng", "Hoàng hôn", "Pastel", "Xanh đêm")
+
+    private fun skyColor(style: Int, t: Float, fx: Float, fy: Float): FloatArray {
+        // t: 0 = đỉnh trời, 1 = đường chân trời (giá trị tuyến tính)
+        fun c(hex: Int) = floatArrayOf(toLin[(hex shr 16) and 255], toLin[(hex shr 8) and 255], toLin[hex and 255])
+        fun lerp(a: FloatArray, b: FloatArray, k: Float) = FloatArray(3) { a[it] + (b[it] - a[it]) * k }
+        val tt = t.coerceIn(0f, 1f)
+        val base = when (style) {
+            1, 2 -> lerp(c(0x2F6FC4), c(0xBFD9F2), tt.pow(1.3f))
+            3 -> if (tt < 0.55f) lerp(c(0x2E2A63), c(0xD9735A), tt / 0.55f) else lerp(c(0xD9735A), c(0xF7C77E), (tt - 0.55f) / 0.45f)
+            4 -> lerp(c(0x8FAEDD), c(0xF3D6DF), tt)
+            else -> lerp(c(0x0B1633), c(0x3B4F7A), tt)
+        }
+        if (style == 2) {
+            // mây: nhiễu nhiều tầng, kéo dài theo chiều ngang
+            var n = 0f; var amp = 0.55f; var f = 3f
+            for (o in 0 until 5) { n += amp * noise(fx * f * 2.2f, fy * f * 6f, o); amp *= 0.5f; f *= 2f }
+            val cl = smooth((n - 0.52f) / 0.22f) * (1f - tt * 0.4f)
+            val white = c(0xF4F6F8)
+            return lerp(base, white, cl * 0.9f)
+        }
+        return base
+    }
+
+    private fun noise(x: Float, y: Float, seed: Int): Float {
+        val xi = kotlin.math.floor(x).toInt(); val yi = kotlin.math.floor(y).toInt()
+        val tx = x - xi; val ty = y - yi
+        fun hv(a: Int, b: Int) = Detail.hash(a * 73856093 + seed * 19349663, b * 83492791)
+        val u = tx * tx * (3 - 2 * tx); val v = ty * ty * (3 - 2 * ty)
+        val a = hv(xi, yi) + (hv(xi + 1, yi) - hv(xi, yi)) * u
+        val b = hv(xi, yi + 1) + (hv(xi + 1, yi + 1) - hv(xi, yi + 1)) * u
+        return a + (b - a) * v
+    }
+
+    fun sky(px: IntArray, w: Int, h: Int, style: Int, amount: Float, ctx: Ctx) {
+        // mask trời tính ở ảnh thu nhỏ rồi nội suy
+        val sc = min(1f, 640f / max(w, h))
+        val sw = max(8, (w * sc).toInt()); val sh = max(8, (h * sc).toInt())
+        val small = IntArray(sw * sh) { i -> Lens.bilinear(px, w, h, (i % sw + 0.5f) / sc - 0.5f, (i / sw + 0.5f) / sc - 0.5f) }
+        val m = MaskRender.render(MaskSpec("sky"), sw, sh, small, null)
+        val person = ctx.subject ?: ctx.person
+        if (person != null) for (i in m.indices) m[i] *= 1f - at(person, (i % sw + 0.5f) / sw, (i / sw + 0.5f) / sh)
+        val cover = m.sum() / m.size
+        if (cover < 0.02f) return
+        val mask = AiMask(sw, sh, m)
+        // đường chân trời ≈ hàng thấp nhất còn nhiều trời; độ sáng trung bình của trời cũ
+        var horizon = 0.2f; var sumL = 0f; var nL = 0f
+        for (y in 0 until sh) {
+            var r = 0f
+            for (x in 0 until sw) { val v = m[y * sw + x]; r += v
+                if (v > 0.5f) { val c = small[y * sw + x]; sumL += 0.2126f * toLin[(c shr 16) and 255] + 0.7152f * toLin[(c shr 8) and 255] + 0.0722f * toLin[c and 255]; nL++ } }
+            if (r / sw > 0.15f) horizon = (y + 1f) / sh
+        }
+        val meanL = if (nL > 0) sumL / nL else 0.5f
+        val hz = skyColor(style, 1f, 0.5f, 0.99f)
+        val tint = when (style) { 3 -> 0.10f; 5 -> 0.12f; else -> 0.05f } * amount
+        for (y in 0 until h) {
+            val fy = (y + 0.5f) / h
+            val t = fy / max(0.05f, horizon)
+            for (x in 0 until w) {
+                val fx = (x + 0.5f) / w
+                val a = AiTools.sample(mask, fx, fy) * amount
+                val i = y * w + x; val c = px[i]
+                var r = toLin[(c shr 16) and 255]; var g = toLin[(c shr 8) and 255]; var b = toLin[c and 255]
+                if (a > 0.01f) {
+                    val sc2 = skyColor(style, t, fx, fy)
+                    // giữ chút chi tiết mây cũ theo độ sáng
+                    val l = 0.2126f * r + 0.7152f * g + 0.0722f * b
+                    val k = (1f + (l - meanL) * 0.6f).coerceIn(0.7f, 1.3f)
+                    r += (sc2[0] * k - r) * a; g += (sc2[1] * k - g) * a; b += (sc2[2] * k - b) * a
+                } else if (tint > 0f) {
+                    // hoà màu tiền cảnh theo ánh sáng của trời mới
+                    val l = 0.2126f * r + 0.7152f * g + 0.0722f * b
+                    val hl = 0.2126f * hz[0] + 0.7152f * hz[1] + 0.0722f * hz[2]
+                    if (hl > 1e-4f) {
+                        r += (hz[0] / hl * l - r) * tint; g += (hz[1] / hl * l - g) * tint; b += (hz[2] / hl * l - b) * tint
+                    }
+                    if (style == 5) { r *= 1f - 0.35f * amount; g *= 1f - 0.35f * amount; b *= 1f - 0.3f * amount }
+                } else continue
+                px[i] = pack(c ushr 24, r, g, b)
+            }
+        }
+    }
+
+    // ================= Phục hồi ảnh cũ =================
+    /** Xóa bụi, vết xước nhỏ; kéo lại màu phai và ám màu do thời gian. */
+    fun restore(px: IntArray, w: Int, h: Int, amount: Float) {
+        val n = w * h
+        val Y = FloatArray(n) { i -> val c = px[i]; (0.299f * ((c shr 16) and 255) + 0.587f * ((c shr 8) and 255) + 0.114f * (c and 255)) / 255f }
+        val R = max(2, w / 700)
+        val B = Y.copyOf(); SkinRetouch.blur(B, w, h, R)
+        val dev = FloatArray(n) { abs(Y[it] - B[it]) }
+        val avg = dev.copyOf(); SkinRetouch.blur(avg, w, h, R * 3)
+        // điểm lạ: lệch mạnh so với xung quanh và so với mức chi tiết chung của vùng đó
+        val bad = FloatArray(n) { i -> if (dev[i] > 0.10f && dev[i] > avg[i] * 3.2f) 1f else 0f }
+        SkinRetouch.blur(bad, w, h, 1)
+        for (i in 0 until n) bad[i] = if (bad[i] > 0.05f) 1f else 0f
+        val good = FloatArray(n) { 1f - bad[it] }
+        val wr = FloatArray(n); val wg = FloatArray(n); val wb = FloatArray(n)
+        for (i in 0 until n) { val c = px[i]; val k = good[i]; wr[i] = ((c shr 16) and 255) * k; wg[i] = ((c shr 8) and 255) * k; wb[i] = (c and 255) * k }
+        val gw = good.copyOf()
+        SkinRetouch.blur(wr, w, h, R * 2); SkinRetouch.blur(wg, w, h, R * 2); SkinRetouch.blur(wb, w, h, R * 2); SkinRetouch.blur(gw, w, h, R * 2)
+        for (i in 0 until n) if (bad[i] > 0f && gw[i] > 0.05f) {
+            val c = px[i]; val a = amount.coerceAtMost(1f)
+            fun mix(v: Float, sh: Int) = (((c shr sh) and 255) + (v / gw[i] - ((c shr sh) and 255)) * a).toInt().coerceIn(0, 255)
+            px[i] = (c and -0x1000000) or (mix(wr[i], 16) shl 16) or (mix(wg[i], 8) shl 8) or mix(wb[i], 0)
+        }
+        // màu phai: kéo dãn từng kênh theo phân vị 0,5% / 99,5% (cũng gỡ ám vàng / đỏ do thời gian)
+        val hist = Array(3) { IntArray(256) }
+        for (i in 0 until n step 3) { val c = px[i]; hist[0][(c shr 16) and 255]++; hist[1][(c shr 8) and 255]++; hist[2][c and 255]++ }
+        val tot = (n + 2) / 3
+        val lo = IntArray(3); val hi = IntArray(3)
+        for (ch in 0 until 3) {
+            var acc = 0; lo[ch] = 0; while (lo[ch] < 254 && acc + hist[ch][lo[ch]] < tot * 0.005f) { acc += hist[ch][lo[ch]]; lo[ch]++ }
+            acc = 0; hi[ch] = 255; while (hi[ch] > lo[ch] + 1 && acc + hist[ch][hi[ch]] < tot * 0.005f) { acc += hist[ch][hi[ch]]; hi[ch]-- }
+        }
+        val maps = Array(3) { ch -> IntArray(256) { v ->
+            val s = 6f + ((v - lo[ch]).toFloat() / max(16, hi[ch] - lo[ch])).coerceIn(0f, 1f) * 243f
+            (v + (s - v) * amount).toInt().coerceIn(0, 255)
+        } }
+        for (i in 0 until n) {
+            val c = px[i]
+            px[i] = (c and -0x1000000) or (maps[0][(c shr 16) and 255] shl 16) or (maps[1][(c shr 8) and 255] shl 8) or maps[2][c and 255]
+        }
+    }
+}

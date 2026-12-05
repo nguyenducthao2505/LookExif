@@ -329,7 +329,7 @@ class EditActivity : Activity(), DevelopHost, AiHost {
         tabBoxes += dev.layers; tabBoxes += aiPanel.box; tabBoxes += dev.styles
         Lum.attach(basicBox, "basic"); Lum.attach(dev.color, "color"); Lum.attach(dev.tone, "tone")
         Lum.attach(dev.detail, "detail"); Lum.attach(dev.lens, "lens"); Lum.attach(dev.layers, "layers", true)
-        Lum.attach(aiPanel.box, "ai", true); Lum.attach(dev.styles, "styles", true); Lum.attach(dev.filters, "filters", true)
+        Lum.attach(aiPanel.box, "ai"); Lum.attach(dev.styles, "styles", true); Lum.attach(dev.filters, "filters", true)
         Lum.attach(rawBox, "raw", true)
         val navRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_HORIZONTAL }
         navBar = HorizontalScrollView(this).apply {
@@ -511,7 +511,7 @@ class EditActivity : Activity(), DevelopHost, AiHost {
     private val invertOn get() = invert && srcPreset != null
     private val autoParams get() = AutoParams(light, skinTone, if (ref != null) refAmount else 0, ref,
         taste = taste, hints = hints, backlight = backlight)
-    private val colorEdit get() = skinOn || selected >= 0 || invertOn || defringe > 0 || autoParams.on || (::dev.isInitialized && dev.p.on) || ai.bokeh > 0
+    private val colorEdit get() = skinOn || selected >= 0 || invertOn || defringe > 0 || autoParams.on || (::dev.isInitialized && dev.p.on) || ai.bokeh > 0 || ai.postOn
     private val anyEdit get() = colorEdit || !crop.isIdentity || ai.on || isRaw
 
     private fun loadBase() {
@@ -818,6 +818,15 @@ class EditActivity : Activity(), DevelopHost, AiHost {
         }
     }
 
+    /** Dữ liệu cho Relight / mặt / bầu trời (độ sâu, chủ thể, người, khuôn mặt). */
+    private fun postCtx(b: Bitmap, o: AiOps): PostAi.Ctx {
+        val needDepth = (o.relight > 0 || o.relightBg > 0) && AiModel.DEPTH.ready(this)
+        val d = if (needDepth) try { depthFor(b) } catch (t: Throwable) { null } else null
+        val sm = skinMap
+        return PostAi.Ctx(d, aiMasks["subject"], sm?.person?.let { AiMask(sm.w, sm.h, it) },
+            PostAi.normFaces(faces ?: emptyList(), b.width, b.height))
+    }
+
     private fun depthFor(b: Bitmap): AiMask {
         val key = System.identityHashCode(b)
         depthMap?.let { if (depthKey == key) return it }
@@ -1053,8 +1062,9 @@ class EditActivity : Activity(), DevelopHost, AiHost {
             preDev = px.copyOf(); preDevW = w; preDevH = h
             val dp0 = o.develop
             var out = Bitmap.createBitmap(px, w, h, Bitmap.Config.ARGB_8888)
-            if (dp0.on || o.ai.bokeh > 0) {
+            if (dp0.on || o.ai.bokeh > 0 || o.ai.postOn) {
                 if (dp0.on) DevelopEngine.applyAll(px, w, h, dp0, guideFor(px, w, h, o))
+                if (o.ai.postOn) try { PostAi.apply(px, w, h, o.ai, postCtx(b, o.ai)) } catch (t: Throwable) { }
                 if (o.ai.bokeh > 0 && AiModel.DEPTH.ready(this)) try {
                     val d = depthFor(b)
                     AiTools.bokeh(px, w, h, d, AiTools.focusDepth(d, o.ai, aiMasks["subject"] ?: skinMap?.person?.let { AiMask(skinMap!!.w, skinMap!!.h, it) }),
@@ -1090,7 +1100,8 @@ class EditActivity : Activity(), DevelopHost, AiHost {
                     guideFor(pre, b.width, b.height, o)
                 } else null
                 saved = Processor.processAndSave(this, uri, o, d, g, gd, aiMasks["subject"],
-                    if (o.ai.bokeh > 0 && AiModel.DEPTH.ready(this)) try { depthFor(b) } catch (t: Throwable) { null } else null)
+                    if ((o.ai.bokeh > 0 || o.ai.relight > 0 || o.ai.relightBg > 0) && AiModel.DEPTH.ready(this)) try { depthFor(b) } catch (t: Throwable) { null } else null,
+                    if (o.ai.postOn) postCtx(b, o.ai) else null)
                 "Đã lưu: Pictures/LookExif/${saved!!.name}"
             } catch (t: Throwable) {
                 if (t is OutOfMemoryError) "Không đủ bộ nhớ để lưu đủ độ phân giải. Chọn lưu 8MP trong Cài đặt."

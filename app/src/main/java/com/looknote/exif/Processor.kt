@@ -89,7 +89,8 @@ object Processor {
      * @param grade0 bảng chỉnh tự động đã tính sẵn; null thì tự tính khi cần (chỉnh hàng loạt: mỗi ảnh tính riêng)
      */
     fun processAndSave(c: Context, uri: Uri, o: EditOptions, delta0: SkinRetouch.Delta? = null, grade0: AutoGrade? = null,
-                       guide0: DevelopGuide? = null, subject0: AiMask? = null, depth0: AiMask? = null): Saved {
+                       guide0: DevelopGuide? = null, subject0: AiMask? = null, depth0: AiMask? = null,
+                       post0: PostAi.Ctx? = null): Saved {
         val head = Ui.readHead(c, uri, 512 * 1024)
         val orient = PhotoInfoBuilder.build("", head).orientation
         val src = if (o.invert && !SourceCheck.check(head).builtColor) PhotoInfoBuilder.sourcePreset(head)?.takeIf { it.look != "BW" && it.look != "SE" } else null
@@ -171,6 +172,24 @@ object Processor {
                 yy += hh
             }
         }
+        // Relight, mặt & dáng, thay bầu trời (sau màu)
+        if (o.ai.postOn) try {
+            val px = IntArray(w * h); work.getPixels(px, 0, w, 0, 0, w, h)
+            val ctx = post0 ?: run {
+                val prev = Ui.decodeMax(c, uri, 1600, orient, o.raw)
+                val faces = if (prev != null && o.ai.faceOn) try { FaceFinder.detect(prev) } catch (t: Throwable) { emptyList() } else emptyList()
+                val person = if (prev != null) try { SkinMap.build(c, prev, faces).person?.let { p -> AiMask(prev.width, prev.height, p) } } catch (t: Throwable) { null } else null
+                val d = if ((o.ai.relight > 0 || o.ai.relightBg > 0) && AiModel.DEPTH.ready(c) && prev != null) try {
+                    val pp = IntArray(prev.width * prev.height); prev.getPixels(pp, 0, prev.width, 0, 0, prev.width, prev.height)
+                    AiTools.depth(c, pp, prev.width, prev.height)
+                } catch (t: Throwable) { null } else null
+                val pw = prev?.width ?: 1; val ph = prev?.height ?: 1
+                prev?.recycle()
+                PostAi.Ctx(d, subject0, person, PostAi.normFaces(faces, pw, ph))
+            }
+            PostAi.apply(px, w, h, o.ai, ctx)
+            work.setPixels(px, 0, w, 0, 0, w, h)
+        } catch (t: Throwable) { }
         // xóa phông (sau màu, trước nắn ống kính)
         if (o.ai.bokeh > 0 && AiModel.DEPTH.ready(c)) try {
             val px = IntArray(w * h); work.getPixels(px, 0, w, 0, 0, w, h)

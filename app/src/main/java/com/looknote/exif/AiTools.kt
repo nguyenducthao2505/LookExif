@@ -28,11 +28,22 @@ data class AiOps(
     /** Xóa phông 0..100. */
     val bokeh: Int = 0,
     /** Điểm lấy nét cho xóa phông (0..1 ảnh gốc); null = theo chủ thể / người. */
-    val focusX: Float = -1f, val focusY: Float = -1f
+    val focusX: Float = -1f, val focusY: Float = -1f,
+    /** Relight: sáng chủ thể 0..100, tối nền 0..100, ấm / lạnh ánh sáng -100..100. */
+    val relight: Int = 0, val relightBg: Int = 0, val relightWarm: Int = 0,
+    /** Mặt & dáng: ánh sáng mặt, sáng mắt, trắng răng, thon gọn 0..100. */
+    val faceLight: Int = 0, val eyes: Int = 0, val teeth: Int = 0, val slim: Int = 0,
+    /** Thay bầu trời: kiểu 0 = tắt; mức 0..100. */
+    val sky: Int = 0, val skyAmt: Int = 80,
+    /** Phục hồi ảnh cũ 0..100 (bụi, vết xước, màu phai). */
+    val restore: Int = 0
 ) {
-    val preOn get() = denoise > 0 || erases.isNotEmpty()
-    val on get() = preOn || bokeh > 0
-    fun key() = "$denoise-${erases.size}-${erases.hashCode()}-$bokeh-$focusX-$focusY"
+    val postOn get() = relight > 0 || relightBg > 0 || faceLight > 0 || eyes > 0 || teeth > 0 || slim > 0 || sky > 0
+    val faceOn get() = faceLight > 0 || eyes > 0 || teeth > 0 || slim > 0
+    val preOn get() = denoise > 0 || erases.isNotEmpty() || restore > 0
+    val on get() = preOn || bokeh > 0 || postOn
+    fun key() = "$denoise-${erases.size}-${erases.hashCode()}-$bokeh-$focusX-$focusY-$restore"
+    fun postKey() = "$relight-$relightBg-$relightWarm-$faceLight-$eyes-$teeth-$slim-$sky-$skyAmt"
 }
 
 /** Mask AI đã tính sẵn (chủ thể, SAM) ở độ phân giải bất kỳ. */
@@ -115,23 +126,42 @@ object AiTools {
         }
         if (x1 < 0) return
         val bw = x1 - x0 + 1; val bh = y1 - y0 + 1
-        val pad = max(32, (max(bw, bh) * 0.75f).toInt())
+        // vùng lớn (hoặc chưa có MI-GAN): dùng LaMa (Fourier convolution, lấp vùng rộng tốt hơn)
+        val big = max(bw, bh) > min(w, h) * 0.15f
+        val lama = AiModel.LAMA.ready(c) && (big || !AiModel.INPAINT.ready(c))
+        val pad = max(32, (max(bw, bh) * (if (lama) 1.0f else 0.75f)).toInt())
         val cx0 = (x0 - pad).coerceAtLeast(0); val cy0 = (y0 - pad).coerceAtLeast(0)
         val cx1 = (x1 + pad).coerceAtMost(w - 1); val cy1 = (y1 + pad).coerceAtMost(h - 1)
         val cw = cx1 - cx0 + 1; val ch = cy1 - cy0 + 1
         // vùng làm việc tối đa 1024 cạnh dài (mô hình tự thu về 512 bên trong)
-        val sc = min(1f, 1024f / max(cw, ch))
-        val iw = max(8, (cw * sc).roundToInt()); val ih = max(8, (ch * sc).roundToInt())
+        val sc0 = min(1f, 1024f / max(cw, ch))
+        // LaMa cần đúng 512x512: co giãn riêng từng chiều
+        val iw = if (lama) 512 else max(8, (cw * sc0).roundToInt()); val ih = if (lama) 512 else max(8, (ch * sc0).roundToInt())
+        val scx = iw.toFloat() / cw; val scy = ih.toFloat() / ch
         val img = FloatArray(3 * iw * ih); val msk = FloatArray(iw * ih)
         val n = iw * ih
         for (y in 0 until ih) for (x in 0 until iw) {
-            val sx = cx0 + ((x + 0.5f) / sc).toInt().coerceIn(0, cw - 1); val sy = cy0 + ((y + 0.5f) / sc).toInt().coerceIn(0, ch - 1)
+            val sx = cx0 + ((x + 0.5f) / scx).toInt().coerceIn(0, cw - 1); val sy = cy0 + ((y + 0.5f) / scy).toInt().coerceIn(0, ch - 1)
             val p = px[sy * w + sx]; val i = y * iw + x
-            img[i] = ((p shr 16) and 255).toFloat(); img[n + i] = ((p shr 8) and 255).toFloat(); img[2 * n + i] = (p and 255).toFloat()
-            // MI-GAN: 255 = giữ, 0 = vùng cần vẽ lại
-            msk[i] = if (mask[sy * w + sx] > 0.3f) 0f else 255f
+            val hole = mask[sy * w + sx] > 0.3f
+            if (lama) {
+                // LaMa: ảnh 0..1, mask 1 = vùng cần vẽ lại
+                img[i] = ((p shr 16) and 255) / 255f; img[n + i] = ((p shr 8) and 255) / 255f; img[2 * n + i] = (p and 255) / 255f
+                msk[i] = if (hole) 1f else 0f
+            } else {
+                img[i] = ((p shr 16) and 255).toFloat(); img[n + i] = ((p shr 8) and 255).toFloat(); img[2 * n + i] = (p and 255).toFloat()
+                // MI-GAN: 255 = giữ, 0 = vùng cần vẽ lại
+                msk[i] = if (hole) 0f else 255f
+            }
         }
-        val s = Ort.session(AiModel.INPAINT.file(c))
+        if (lama) {
+            // nới mask vài điểm ảnh để không còn viền vật cũ
+            val m2 = msk.copyOf()
+            for (y in 0 until ih) for (x in 0 until iw) if (msk[y * iw + x] > 0f)
+                for (dy in -3..3) for (dx in -3..3) { val xx = x + dx; val yy = y + dy; if (xx in 0 until iw && yy in 0 until ih) m2[yy * iw + xx] = 1f }
+            System.arraycopy(m2, 0, msk, 0, msk.size)
+        }
+        val s = Ort.session((if (lama) AiModel.LAMA else AiModel.INPAINT).file(c))
         val names = s.inputNames.toList()
         val imName = names.firstOrNull { it.contains("image") } ?: names[0]
         val mkName = names.firstOrNull { it.contains("mask") } ?: names[1]
@@ -149,7 +179,7 @@ object AiTools {
             val i = y * w + x
             val a = max(mask[i], soft[i]).coerceIn(0f, 1f)
             if (a <= 0.01f) continue
-            val fx = ((x - cx0 + 0.5f) * sc - 0.5f).coerceIn(0f, iw - 1f); val fy = ((y - cy0 + 0.5f) * sc - 0.5f).coerceIn(0f, ih - 1f)
+            val fx = ((x - cx0 + 0.5f) * scx - 0.5f).coerceIn(0f, iw - 1f); val fy = ((y - cy0 + 0.5f) * scy - 0.5f).coerceIn(0f, ih - 1f)
             val ix = fx.toInt(); val iy = fy.toInt(); val ix2 = min(iw - 1, ix + 1); val iy2 = min(ih - 1, iy + 1)
             val tx = fx - ix; val ty = fy - iy
             fun at(pl: Int): Float {
@@ -381,7 +411,8 @@ object AiTools {
         if (ops.denoise > 0 && AiModel.DENOISE.ready(c)) {
             out = denoise(c, out, w, h, ops.denoise / 100f) { d, t -> progress("Giảm nhiễu AI $d/$t"); true }
         }
-        if (ops.erases.isNotEmpty() && AiModel.INPAINT.ready(c)) {
+        if (ops.restore > 0) { progress("Phục hồi ảnh cũ"); PostAi.restore(out, w, h, ops.restore / 100f) }
+        if (ops.erases.isNotEmpty() && (AiModel.INPAINT.ready(c) || AiModel.LAMA.ready(c))) {
             for ((i, e) in ops.erases.withIndex()) {
                 progress("Xóa vật thể ${i + 1}/${ops.erases.size}")
                 inpaint(c, out, w, h, strokesMask(e.strokes, w, h))

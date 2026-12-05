@@ -59,6 +59,8 @@ object FaceFinder {
         val mB = lm(FaceLandmark.MOUTH_BOTTOM)
 
         val ex = ArrayList<Ellipse>()
+        val eyes = listOf(eyeL, eyeR).map { Ellipse(it.x, it.y, w * 0.11f, w * 0.06f) }
+        var mouth: Ellipse? = null
         for (e in listOf(eyeL, eyeR)) {
             ex += Ellipse(e.x, e.y, w * 0.15f, w * 0.09f)                // mắt
             ex += Ellipse(e.x, e.y - w * 0.13f, w * 0.17f, w * 0.06f)    // lông mày
@@ -67,11 +69,12 @@ object FaceFinder {
             val mcx = (mL.x + mR.x) / 2f
             val mcy = if (mB != null) (mL.y + mR.y) / 2f * 0.6f + mB.y * 0.4f else (mL.y + mR.y) / 2f
             ex += Ellipse(mcx, mcy, abs(mR.x - mL.x) / 2f * 1.3f + 2f, w * 0.12f)
+            mouth = Ellipse(mcx, mcy, abs(mR.x - mL.x) / 2f * 1.05f + 2f, w * 0.07f)
         } else {
             ex += Ellipse(cx, t + h * 0.8f, w * 0.22f, w * 0.12f)
         }
         ex += Ellipse(nose.x, nose.y, w * 0.12f, w * 0.06f)              // chân mũi
-        return FaceRegion(l, t, l + w, t + h, ex)
+        return FaceRegion(l, t, l + w, t + h, ex, eyes, mouth)
     }
 
     /** Độ nét vùng mặt lớn nhất (hoặc giữa ảnh nếu không có mặt). */

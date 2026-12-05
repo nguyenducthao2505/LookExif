@@ -105,6 +105,8 @@ class ColorEngine(p: Preset, evOverride: Double = p.ev, private val strength: Fl
     internal val gainG: Float
     internal val gainB: Float
     internal val satMul: Float
+    /** Hệ số WB tính trong ánh sáng tuyến tính (giống máy áp lên dữ liệu RAW); tầng giữa tương đương hệ số cũ. */
+    internal val linR: Float; internal val linG: Float; internal val linB: Float
     // tông vùng tối / vùng sáng (cộng thêm vào R, G, B)
     internal val shR: Float; internal val shG: Float; internal val shB: Float
     internal val hiR: Float; internal val hiG: Float; internal val hiB: Float
@@ -136,6 +138,7 @@ class ColorEngine(p: Preset, evOverride: Double = p.ev, private val strength: Fl
         gainB = (1.0 - a + m * 0.5).toFloat()
 
         satMul = (1.0 + p.saturation * 0.07 + satBase).toFloat()
+        linR = gainR.pow(2.2f); linG = gainG.pow(2.2f); linB = gainB.pow(2.2f)
 
         // ----- đường cong tone -----
         val ev = evOverride + evBase
@@ -208,9 +211,9 @@ class ColorEngine(p: Preset, evOverride: Double = p.ev, private val strength: Fl
                 g = el[(g.coerceIn(0f, 1f) * 1023f).toInt()]
                 b = el[(b.coerceIn(0f, 1f) * 1023f).toInt()]
             } else {
-                r = curve(r0 * gainR)
-                g = curve(g0 * gainG)
-                b = curve(b0 * gainB)
+                r = curve(Wb.mul(r0, linR))
+                g = curve(Wb.mul(g0, linG))
+                b = curve(Wb.mul(b0, linB))
 
                 val l = 0.299f * r + 0.587f * g + 0.114f * b
                 r = l + (r - l) * satMul
@@ -237,6 +240,15 @@ class ColorEngine(p: Preset, evOverride: Double = p.ev, private val strength: Fl
     }
 }
 
+/** Nhân / chia hệ số cân bằng trắng trong ánh sáng tuyến tính (giá trị vào / ra theo thang sRGB 0..1). */
+object Wb {
+    private val lin = FloatArray(1025) { i -> val v = i / 1024f; if (v <= 0.04045f) v / 12.92f else ((v + 0.055f) / 1.055f).pow(2.4f) }
+    private val enc = FloatArray(4097) { i -> val v = i / 4096f; if (v <= 0.0031308f) v * 12.92f else 1.055f * v.pow(1f / 2.4f) - 0.055f }
+    fun toLin(v: Float): Float { val x = v.coerceIn(0f, 1f) * 1024f; val i = x.toInt().coerceAtMost(1023); return lin[i] + (lin[i + 1] - lin[i]) * (x - i) }
+    fun toSrgb(v: Float): Float { val x = v.coerceIn(0f, 1f) * 4096f; val i = x.toInt().coerceAtMost(4095); return enc[i] + (enc[i + 1] - enc[i]) * (x - i) }
+    fun mul(v: Float, k: Float): Float = toSrgb(toLin(v) * k)
+}
+
 /**
  * Gỡ ngược màu của công thức đã dùng lúc chụp (đọc từ EXIF), đưa ảnh về gần trung tính
  * trước khi áp công thức mới. Chỉ gần đúng: vùng đã cháy sáng hoặc bị dìm đen không lấy lại được.
@@ -247,7 +259,8 @@ class LookInverter(src0: Preset, private val amount: Float = 1f, private val kee
     private val src = src0
     private val f = ColorEngine(src, 0.0, 1f)
     private val inv = FloatArray(1024)
-    private val satInv = 1f / max(0.35f, f.satMul)
+    // gỡ bão hòa có giới hạn (tối đa x1,8): gỡ mạnh hơn chỉ khuếch đại nhiễu và vệt nén JPEG
+    private val satInv = 1f / max(0.55f, f.satMul)
     private val calInv: FloatArray? = cal?.calib?.let { c ->
         // đảo từng đường cong 256 điểm
         FloatArray(768).also { out ->
@@ -271,7 +284,7 @@ class LookInverter(src0: Preset, private val amount: Float = 1f, private val kee
             }
         }
     }
-    private val calSatInv = 1f / max(0.35f, cal?.calibSat ?: 1f)
+    private val calSatInv = 1f / max(0.55f, cal?.calibSat ?: 1f)
     /** Bảng gỡ màu 3D học từ ảnh thật (chính xác hơn đường cong 1D). */
     private val cube3: Lut? = cal?.calibInv?.let { Lut.load(it) }
     private val cubeOut = FloatArray(3)
@@ -307,7 +320,29 @@ class LookInverter(src0: Preset, private val amount: Float = 1f, private val kee
         }
     }
 
-    private fun invCurve(v: Float): Float = inv[(v.coerceIn(0f, 1f) * 1023f).toInt()]
+    init {
+        // giới hạn độ dốc đường cong ngược (tối đa x4): vùng tối bị nén / fade không bị kéo thành dải màu
+        for (k in 1 until 1024) inv[k] = min(inv[k], inv[k - 1] + 4f / 1023f)
+    }
+
+    private fun invCurve(v: Float): Float {
+        val x = v.coerceIn(0f, 1f) * 1023f
+        val i = x.toInt().coerceAtMost(1022)
+        return inv[i] + (inv[i + 1] - inv[i]) * (x - i)
+    }
+
+    /** Đưa màu ra ngoài gam về trong gam bằng cách giảm độ bão hòa (giữ sắc độ), thay vì cắt từng kênh làm lệch màu. */
+    private fun gamut(c: FloatArray) {
+        val l = (0.299f * c[0] + 0.587f * c[1] + 0.114f * c[2]).coerceIn(0f, 1f)
+        var k = 1f
+        for (v in c) {
+            if (v > 1f && v - l > 1e-5f) k = min(k, (1f - l) / (v - l))
+            if (v < 0f && l - v > 1e-5f) k = min(k, l / (l - v))
+        }
+        if (k < 1f) for (j in 0 until 3) c[j] = l + (c[j] - l) * k
+    }
+
+    private val tmp = FloatArray(3)
 
     fun process(px: IntArray, from: Int = 0, to: Int = px.size) {
         val orig = if (amount != 1f) px.copyOfRange(from, to) else null
@@ -332,17 +367,19 @@ class LookInverter(src0: Preset, private val amount: Float = 1f, private val kee
             var r = ((c shr 16) and 0xFF) / 255f
             var g = ((c shr 8) and 0xFF) / 255f
             var b = (c and 0xFF) / 255f
+            // gần cháy sáng: máy đã cắt kênh sau WB, nên không đổi WB ở đó (tránh vùng trắng thành ám màu)
+            val clip = ((max(r, max(g, b)) - 0.90f) / 0.10f).coerceIn(0f, 1f)
 
             if (cube3 != null) {
                 cube3.lookup(r, g, b, cubeOut)
-                px[i] = pack(a, cubeOut[0], cubeOut[1], cubeOut[2])
+                px[i] = pack(a, cubeOut[0], cubeOut[1], cubeOut[2], keepWb, clip)
                 continue
             }
             if (calInv != null) {
                 val l0 = 0.299f * r + 0.587f * g + 0.114f * b
-                r = l0 + (r - l0) * calSatInv; g = l0 + (g - l0) * calSatInv; b = l0 + (b - l0) * calSatInv
-                r = calIn(0, r); g = calIn(1, g); b = calIn(2, b)
-                px[i] = pack(a, r, g, b)
+                tmp[0] = l0 + (r - l0) * calSatInv; tmp[1] = l0 + (g - l0) * calSatInv; tmp[2] = l0 + (b - l0) * calSatInv
+                gamut(tmp)
+                px[i] = pack(a, calIn(0, tmp[0]), calIn(1, tmp[1]), calIn(2, tmp[2]), keepWb, clip)
                 continue
             }
 
@@ -353,27 +390,32 @@ class LookInverter(src0: Preset, private val amount: Float = 1f, private val kee
             g -= f.shG * ws + f.hiG * wh
             b -= f.shB * ws + f.hiB * wh
 
-            // trả lại độ bão hòa
+            // trả lại độ bão hòa, giữ trong gam màu
             l = 0.299f * r + 0.587f * g + 0.114f * b
-            r = l + (r - l) * satInv
-            g = l + (g - l) * satInv
-            b = l + (b - l) * satInv
+            tmp[0] = l + (r - l) * satInv; tmp[1] = l + (g - l) * satInv; tmp[2] = l + (b - l) * satInv
+            gamut(tmp)
 
-            // đảo đường cong tone, rồi đảo cân bằng trắng
-            r = invCurve(r) / f.gainR
-            g = invCurve(g) / f.gainG
-            b = invCurve(b) / f.gainB
-            px[i] = pack(a, r, g, b)
+            // đảo đường cong tone; WB Shift chỉ gỡ khi được yêu cầu (trong ánh sáng tuyến tính)
+            r = invCurve(tmp[0]); g = invCurve(tmp[1]); b = invCurve(tmp[2])
+            if (!keepWb) {
+                val e = 1f - clip
+                r = Wb.mul(r, 1f / f.linR.pow(e)); g = Wb.mul(g, 1f / f.linG.pow(e)); b = Wb.mul(b, 1f / f.linB.pow(e))
+            }
+            px[i] = pack(a, r, g, b, false, 0f)
         }
     }
 
     /**
-     * Ghi điểm ảnh. Mặc định giữ lại WB Shift lúc chụp (A/B, G/M): đó là phần chỉnh theo ánh sáng tại chỗ,
-     * không phải màu của công thức, nên khi đổi công thức không gỡ đi (gỡ đi sẽ hiện lại ám đèn, ví dụ ám xanh lá khi chụp M2).
+     * Ghi điểm ảnh. Bảng đo từ máy thật đưa ảnh về ST tuyệt đối (gồm cả WB Shift của khe); khi giữ WB Shift
+     * thì áp lại hệ số đó (trong ánh sáng tuyến tính), trừ vùng đã cháy sáng.
+     * Mặc định giữ WB Shift lúc chụp (A/B, G/M): đó là phần chỉnh theo ánh sáng tại chỗ, không phải màu của công thức.
      */
-    private fun pack(a: Int, r0: Float, g0: Float, b0: Float): Int {
+    private fun pack(a: Int, r0: Float, g0: Float, b0: Float, reapplyWb: Boolean, clip: Float): Int {
         var r = r0; var g = g0; var b = b0
-        if (keepWb) { r *= f.gainR; g *= f.gainG; b *= f.gainB }
+        if (reapplyWb) {
+            val e = 1f - clip
+            r = Wb.mul(r, f.linR.pow(e)); g = Wb.mul(g, f.linG.pow(e)); b = Wb.mul(b, f.linB.pow(e))
+        }
         val ri = (max(0f, min(1f, r)) * 255f + 0.5f).toInt()
         val gi = (max(0f, min(1f, g)) * 255f + 0.5f).toInt()
         val bi = (max(0f, min(1f, b)) * 255f + 0.5f).toInt()

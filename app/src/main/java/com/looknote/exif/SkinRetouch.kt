@@ -11,7 +11,10 @@ data class Ellipse(val cx: Float, val cy: Float, val rx: Float, val ry: Float)
 /** Một khuôn mặt: khung bao và các vùng không được làm mịn. */
 data class FaceRegion(
     val left: Float, val top: Float, val right: Float, val bottom: Float,
-    val exclude: List<Ellipse>
+    val exclude: List<Ellipse>,
+    /** Hai mắt và miệng (để làm sáng mắt, trắng răng). */
+    val eyes: List<Ellipse> = emptyList(),
+    val mouth: Ellipse? = null
 ) {
     val width get() = right - left
     val height get() = bottom - top

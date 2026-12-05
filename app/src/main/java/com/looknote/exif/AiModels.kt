@@ -36,7 +36,10 @@ enum class AiModel(val title: String, val files: List<Pair<String, String>>, val
         151, "Apache-2.0 (Meta)", "sam2.1-tiny-encoder.ort"),
     DEPTH("Độ sâu để xóa phông (Depth Anything V2 small)", listOf(
         "depth_anything_v2_small_int8.onnx" to "https://huggingface.co/onnx-community/depth-anything-v2-small/resolve/main/onnx/model_quantized.onnx"),
-        27, "Apache-2.0 (Depth Anything)", "depth_anything_v2_small_int8.onnx");
+        27, "Apache-2.0 (Depth Anything)", "depth_anything_v2_small_int8.onnx"),
+    LAMA("Xóa vật thể vùng lớn (LaMa)", listOf(
+        "lama_fp32.onnx" to "https://huggingface.co/Carve/LaMa-ONNX/resolve/main/lama_fp32.onnx"),
+        208, "Apache-2.0 (Samsung AI Center)", "lama_fp32.onnx");
 
     fun dir(c: Context) = File(c.filesDir, "models/$name").apply { mkdirs() }
     fun file(c: Context, n: String = main) = File(dir(c), n)

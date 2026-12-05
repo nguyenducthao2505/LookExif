@@ -85,9 +85,10 @@ class AiPanel(private val host: AiHost) {
         slider("Mức giảm nhiễu", ai.denoise) { x -> need(AiModel.DENOISE) { host.setAiOps(host.aiOps().copy(denoise = x), true) } }
 
         v.addView(title("Xóa vật thể"))
-        v.addView(note("Tô lên vật cần xóa (người qua đường, rác, dây điện...), rồi bấm Xóa. MI-GAN tự vẽ lại phần nền."))
+        v.addView(note("Tô lên vật cần xóa (người qua đường, rác, dây điện...), rồi bấm Xóa. MI-GAN vẽ lại nền cho vùng nhỏ; " +
+            "nếu đã tải LaMa, vùng lớn (người, xe, cả mảng) tự dùng LaMa để lấp liền mạch hơn."))
         buttons((if (erasing) "✓ Xóa vùng đã tô" else "✎ Tô vật cần xóa") to {
-            need(AiModel.INPAINT) {
+            need(if (AiModel.LAMA.ready(c)) AiModel.LAMA else AiModel.INPAINT) {
                 if (!erasing) { erasing = true; host.eraseMode(true, brush) }
                 else {
                     erasing = false
@@ -114,6 +115,39 @@ class AiPanel(private val host: AiHost) {
         buttons("Chạm chọn điểm nét" to {
             host.pickPoint { x, y -> host.setAiOps(host.aiOps().copy(focusX = x, focusY = y), false) }
         }, "Nét theo chủ thể" to { host.setAiOps(host.aiOps().copy(focusX = -1f, focusY = -1f), false) })
+
+        v.addView(title("Relight AI"))
+        v.addView(note("Chiếu sáng lại theo bản đồ độ sâu: làm sáng chủ thể ở gần, tối dần nền phía xa, đổi màu ánh sáng. " +
+            "Bấm \"Tách chủ thể AI\" trước để mép người chính xác hơn."))
+        slider("Sáng chủ thể", ai.relight) { x -> need(AiModel.DEPTH) { host.setAiOps(host.aiOps().copy(relight = x), false) } }
+        slider("Tối nền", ai.relightBg) { x -> need(AiModel.DEPTH) { host.setAiOps(host.aiOps().copy(relightBg = x), false) } }
+        slider("Màu ánh sáng", (ai.relightWarm + 100) / 2, { val k = it * 2 - 100; if (k > 0) "ấm +$k" else if (k < 0) "lạnh $k" else "trung tính" }) { x ->
+            host.setAiOps(host.aiOps().copy(relightWarm = x * 2 - 100), false) }
+
+        v.addView(title("Mặt & dáng người"))
+        v.addView(note("Theo khuôn mặt nhận diện được. Làm mịn da và xóa mụn nằm ở tab Cơ bản → Da."))
+        slider("Ánh sáng mặt", ai.faceLight) { x -> host.setAiOps(host.aiOps().copy(faceLight = x), false) }
+        slider("Sáng mắt", ai.eyes) { x -> host.setAiOps(host.aiOps().copy(eyes = x), false) }
+        slider("Trắng răng", ai.teeth) { x -> host.setAiOps(host.aiOps().copy(teeth = x), false) }
+        slider("Thon gọn dáng", ai.slim) { x -> host.setAiOps(host.aiOps().copy(slim = x), false) }
+        v.addView(note("Thon gọn dùng mask người; nền sát người có thể hơi méo nếu kéo quá 50%."))
+
+        v.addView(title("Thay bầu trời"))
+        v.addView(note("Tự nhận vùng trời (nối với mép trên ảnh), thay bằng trời mới và hoà màu tiền cảnh theo."))
+        val skyRow = LinearLayout(c).apply { orientation = LinearLayout.HORIZONTAL }
+        val skyScroll = android.widget.HorizontalScrollView(c).apply { isHorizontalScrollBarEnabled = false; addView(skyRow) }
+        PostAi.SKIES.forEachIndexed { i, n ->
+            val b = Ui.button(c, n, false) { host.setAiOps(host.aiOps().copy(sky = i), false) }
+            Film.paintChip(c, b, ai.sky == i)
+            skyRow.addView(b, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(34)).apply { rightMargin = dp(6) })
+        }
+        v.addView(skyScroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(4) })
+        slider("Mức thay trời", ai.skyAmt) { x -> host.setAiOps(host.aiOps().copy(skyAmt = x), false) }
+
+        v.addView(title("Phục hồi ảnh cũ"))
+        v.addView(note("Dành cho ảnh scan / chụp lại ảnh giấy: xóa bụi, vết xước nhỏ, kéo lại màu phai và ám vàng. " +
+            "Kết hợp Giảm nhiễu AI ở trên để bớt hạt."))
+        slider("Mức phục hồi", ai.restore) { x -> host.setAiOps(host.aiOps().copy(restore = x), true) }
 
         v.addView(title("Mô hình đã tải"))
         for (m in AiModel.values()) {
