@@ -110,6 +110,10 @@ class EditActivity : Activity(), DevelopHost, AiHost {
     private val tabBoxes = ArrayList<LinearLayout>()
     private val tabBtns = ArrayList<Button>()
     private val navItems = ArrayList<LinearLayout>()
+    private lateinit var wbBox: CheckBox
+    private lateinit var invBar: SeekBar
+    private lateinit var undoBtn: Button
+    private lateinit var redoBtn: Button
     private lateinit var navBar: HorizontalScrollView
     private var tab = 0
     /** Ảnh xem trước trước bước Develop (để ống hút đọc màu). */
@@ -166,6 +170,13 @@ class EditActivity : Activity(), DevelopHost, AiHost {
             textSize = 14f; typeface = Film.display; setTextColor(Ui.mute); maxLines = 1
             ellipsize = android.text.TextUtils.TruncateAt.MIDDLE
         }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        undoBtn = Ui.button(this, "↶", false) { undo() }
+        redoBtn = Ui.button(this, "↷", false) { redo() }
+        for (bt in listOf(undoBtn, redoBtn)) {
+            bt.textSize = 18f; bt.setPadding(0, 0, 0, 0); bt.alpha = 0.35f
+            bar.addView(bt, LinearLayout.LayoutParams(dp(42), dp(38)).apply { rightMargin = dp(6) })
+        }
+        undoBtn.setOnLongClickListener { Ui.toast(this, "Hoàn tác (còn ${undoStack.size + (if (pendingChange()) 1 else 0)} bước)"); true }
         compareBtn = Ui.button(this, "◐ Trước/sau", false) { toggleCompare() }
         bar.addView(compareBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(38)).apply { rightMargin = dp(8) })
         saveBtn = Ui.button(this, "Xuất ảnh", true) { save() }
@@ -285,14 +296,16 @@ class EditActivity : Activity(), DevelopHost, AiHost {
             setOnCheckedChangeListener { _, on -> invert = on; render() }
         }
         panel.addView(invertBox)
-        panel.addView(CheckBox(this).apply {
+        wbBox = CheckBox(this).apply {
             text = "Gỡ cả WB Shift lúc chụp (về ST tuyệt đối)"; setTextColor(Ui.ink); isChecked = false
             setOnCheckedChangeListener { _, on -> invWb = on; render() }
-        })
+        }
+        panel.addView(wbBox)
         panel.addView(small("Mặc định giữ WB Shift đã chỉnh trên máy (vd M2) vì đó là phần bù ánh sáng; gỡ đi ảnh có thể ám xanh lá hoặc ám theo đèn."))
         invLabel = label().apply { text = "Mức gỡ màu cũ: 100%" }
         panel.addView(invLabel)
-        panel.addView(slider(150, 100, onChange = { invAmount = it; invLabel.text = "Mức gỡ màu cũ: $it%" }))
+        invBar = slider(150, 100, onChange = { invAmount = it; invLabel.text = "Mức gỡ màu cũ: $it%" })
+        panel.addView(invBar)
         srcInfo = small("Đang đọc thông số lúc chụp...")
         panel.addView(srcInfo)
         // lưới ảnh xem trước: nhìn nhiều look cùng lúc
@@ -1062,7 +1075,107 @@ class EditActivity : Activity(), DevelopHost, AiHost {
         refBar.isEnabled = r != null
     }
 
+    // ================================================================ Hoàn tác / làm lại
+
+    /** Toàn bộ thông số chỉnh của ảnh tại một thời điểm (các đối tượng bên trong đều bất biến). */
+    private data class Snap(
+        val selected: Int, val strength: Int, val ev: Double, val smooth: Int, val blemish: Boolean,
+        val invert: Boolean, val invAmount: Int, val invWb: Boolean, val defringe: Int,
+        val light: Int, val skinTone: Int, val refAmount: Int,
+        val dev: DevelopParams, val ai: AiOps, val crop: CropSpec
+    )
+
+    private fun snap() = Snap(selected, strength, ev, smooth, blemish, invert, invAmount, invWb, defringe,
+        light, skinTone, refAmount, dev.p, ai, crop)
+
+    private val undoStack = ArrayList<Snap>()
+    private val redoStack = ArrayList<Snap>()
+    private var committed: Snap? = null
+    private var restoring = false
+    private val histHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private val commitRun = Runnable { commitHistory() }
+
+    private fun pendingChange() = committed?.let { ::dev.isInitialized && snap() != it } ?: false
+
+    /** Gọi mỗi lần ảnh vẽ lại: gom các thay đổi liên tiếp (kéo thanh trượt) thành một bước sau 0,7 giây. */
+    private fun noteChange() {
+        if (restoring || !::dev.isInitialized) return
+        val c = committed
+        if (c == null) { committed = snap(); return }
+        if (snap() != c) { histHandler.removeCallbacks(commitRun); histHandler.postDelayed(commitRun, 700) }
+        updateUndoButtons()
+    }
+
+    private fun commitHistory() {
+        histHandler.removeCallbacks(commitRun)
+        if (!::dev.isInitialized) return
+        val now = snap(); val c = committed
+        if (c != null && now != c) {
+            undoStack += c
+            if (undoStack.size > 80) undoStack.removeAt(0)
+            redoStack.clear()
+        }
+        committed = now
+        updateUndoButtons()
+    }
+
+    private fun undo() {
+        commitHistory()
+        if (undoStack.isEmpty()) { Ui.toast(this, "Không còn bước nào để hoàn tác"); return }
+        val prev = undoStack.removeAt(undoStack.size - 1)
+        committed?.let { redoStack += it }
+        restore(prev)
+    }
+
+    private fun redo() {
+        commitHistory()
+        if (redoStack.isEmpty()) return
+        val next = redoStack.removeAt(redoStack.size - 1)
+        committed?.let { undoStack += it }
+        restore(next)
+    }
+
+    private fun updateUndoButtons() {
+        if (!::undoBtn.isInitialized) return
+        undoBtn.alpha = if (undoStack.isNotEmpty() || pendingChange()) 1f else 0.35f
+        redoBtn.alpha = if (redoStack.isNotEmpty()) 1f else 0.35f
+    }
+
+    /** Trả mọi thông số và điều khiển về trạng thái [s]. */
+    private fun restore(s: Snap) {
+        restoring = true
+        val rebuild = s.ai.key() != ai.key()
+        val cropMoved = s.crop != crop
+        try {
+            selected = s.selected
+            strength = s.strength; strengthBar.progress = strength
+            ev = s.ev; evBar.progress = (ev * 10 + 10).toInt().coerceIn(0, 20)
+            smooth = s.smooth; smoothBar.progress = smooth
+            blemish = s.blemish; blemishBox.isChecked = blemish
+            defringe = s.defringe; fringeBar.progress = defringe
+            invert = s.invert; invertBox.isChecked = invert
+            invAmount = s.invAmount; invBar.progress = invAmount
+            invWb = s.invWb; wbBox.isChecked = invWb
+            setAuto(s.light, s.skinTone)
+            refAmount = s.refAmount; refBar.progress = refAmount
+            crop = s.crop
+            dev.setParams(s.dev)
+            ai = s.ai; aiPanel.build()
+            updateLabels(); styleChips(); styleSkinChips()
+        } finally {
+            committed = s
+            restoring = false
+        }
+        updateUndoButtons()
+        when {
+            rebuild -> rebuildBase()
+            cropMoved -> { cropChanged(); render() }
+            else -> render()
+        }
+    }
+
     private fun render() {
+        noteChange()
         val b = base ?: return
         refreshThumbs()
         if (!colorEdit) {
