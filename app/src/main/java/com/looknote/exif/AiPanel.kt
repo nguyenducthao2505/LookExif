@@ -27,6 +27,9 @@ interface AiHost {
 class AiPanel(private val host: AiHost) {
     private val c = host.activity
     val box = LinearLayout(c).apply { orientation = LinearLayout.VERTICAL }
+    /** Tab Chân dung: làm đẹp mặt, mắt, trang điểm, răng, tóc, dáng người. */
+    val portrait = LinearLayout(c).apply { orientation = LinearLayout.VERTICAL }
+    private var cur: LinearLayout = box
     private fun dp(v: Int) = Ui.dp(c, v)
     private var erasing = false
     private var locking = false
@@ -41,10 +44,10 @@ class AiPanel(private val host: AiHost) {
         items.forEachIndexed { i, (t, f) ->
             row.addView(Ui.button(c, t, false, f), LinearLayout.LayoutParams(0, dp(38), 1f).apply { if (i < items.size - 1) rightMargin = dp(6) })
         }
-        box.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(6) })
+        cur.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(6) })
     }
 
-    private fun slider(name: String, value: Int, fmt: (Int) -> String = { "$it%" }, onSet: (Int) -> Unit) {
+    private fun slider(name: String, value: Int, fmt: (Int) -> String = { "$it%" }, def: Int = 0, onSet: (Int) -> Unit) {
         val lab = TextView(c).apply { textSize = 13f; setTextColor(Ui.ink); setPadding(dp(2), dp(6), 0, 0); text = "$name: ${fmt(value)}" }
         val sb = SeekBar(c).apply {
             max = 100; progress = value
@@ -54,7 +57,8 @@ class AiPanel(private val host: AiHost) {
                 override fun onStopTrackingTouch(s: SeekBar?) { onSet(s?.progress ?: 0) }
             })
         }
-        box.addView(lab); box.addView(sb)
+        Lum.bind(sb, def) { p -> sb.progress = p; onSet(p) }
+        cur.addView(lab); cur.addView(sb)
     }
 
     /** Cần mô hình: chưa tải thì hỏi tải. */
@@ -78,7 +82,7 @@ class AiPanel(private val host: AiHost) {
     }
 
     fun build() {
-        val v = box; v.removeAllViews()
+        var v = box; cur = box; v.removeAllViews(); portrait.removeAllViews()
         val ai = host.aiOps()
         val st = note("Mô hình AI mã nguồn mở, chạy ngay trên điện thoại (không gửi ảnh đi đâu).")
         status = st; v.addView(st)
@@ -124,9 +128,9 @@ class AiPanel(private val host: AiHost) {
             "Bấm \"Tách chủ thể AI\" trước để mép người chính xác hơn."))
         slider("Sáng chủ thể", ai.relight) { x -> need(AiModel.DEPTH) { host.setAiOps(host.aiOps().copy(relight = x), false) } }
         slider("Tối nền", ai.relightBg) { x -> need(AiModel.DEPTH) { host.setAiOps(host.aiOps().copy(relightBg = x), false) } }
-        slider("Màu ánh sáng", (ai.relightWarm + 100) / 2, { val k = it * 2 - 100; if (k > 0) "ấm +$k" else if (k < 0) "lạnh $k" else "trung tính" }) { x ->
+        slider("Màu ánh sáng", (ai.relightWarm + 100) / 2, { val k = it * 2 - 100; if (k > 0) "ấm +$k" else if (k < 0) "lạnh $k" else "trung tính" }, 50) { x ->
             host.setAiOps(host.aiOps().copy(relightWarm = x * 2 - 100), false) }
-        slider("Chống quầng sáng", ai.dehalo) { x -> host.setAiOps(host.aiOps().copy(dehalo = x), false) }
+        slider("Chống quầng sáng", ai.dehalo, def = 60) { x -> host.setAiOps(host.aiOps().copy(dehalo = x), false) }
 
         fun set(f: (AiOps) -> AiOps) = host.setAiOps(f(host.aiOps()), false)
         fun chips(names: List<String>, sel: Int, onPick: (Int) -> Unit) {
@@ -140,6 +144,7 @@ class AiPanel(private val host: AiHost) {
             v.addView(sc, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(4) })
         }
 
+        v = portrait; cur = portrait
         v.addView(title("Áp cho ai"))
         v.addView(note("Ảnh nhiều người: chọn người được làm đẹp / chỉnh dáng."))
         chips(listOf("Mọi người", "Người lớn nhất", "☝ Chạm chọn người"), ai.target) { i ->
@@ -205,6 +210,7 @@ class AiPanel(private val host: AiHost) {
             else set { it.copy(lock = emptyList()) }
         })
 
+        v = box; cur = box
         v.addView(title("Thay bầu trời"))
         v.addView(note("Tự nhận vùng trời (nối với mép trên ảnh), thay bằng trời mới và hoà màu tiền cảnh theo."))
         val skyRow = LinearLayout(c).apply { orientation = LinearLayout.HORIZONTAL }
@@ -217,7 +223,7 @@ class AiPanel(private val host: AiHost) {
         v.addView(skyScroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(4) })
         buttons("🖼 Chọn ảnh trời của bạn" to { host.pickSky() })
         v.addView(note("📷 = ảnh trời chụp thật (giấy phép CC0, kèm sẵn trong app). Ảnh trời của bạn nên là ảnh chỉ có trời, không lẫn cây / nhà."))
-        slider("Mức thay trời", ai.skyAmt) { x -> host.setAiOps(host.aiOps().copy(skyAmt = x), false) }
+        slider("Mức thay trời", ai.skyAmt, def = 80) { x -> host.setAiOps(host.aiOps().copy(skyAmt = x), false) }
 
         v.addView(title("Phục hồi ảnh cũ"))
         v.addView(note("Dành cho ảnh scan / chụp lại ảnh giấy: xóa bụi, vết xước nhỏ, kéo lại màu phai và ám vàng. " +

@@ -20,7 +20,7 @@ import android.widget.TextView
 
 /** Biểu tượng nét mảnh vẽ bằng code (lưới 24×24), không cần file ảnh. */
 class IconDrawable(private val kind: Kind, color: Int) : Drawable() {
-    enum class Kind { BACK, PREV, NEXT, SHARE, GRID, EDIT, SETTINGS, FOLDER, FILM, CHECK, FILTER }
+    enum class Kind { BACK, PREV, NEXT, SHARE, GRID, EDIT, SETTINGS, FOLDER, FILM, CHECK, FILTER, CAMERA }
 
     private val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         this.color = color; style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND
@@ -70,6 +70,12 @@ class IconDrawable(private val kind: Kind, color: Int) : Drawable() {
                 for (y in listOf(6.5f, 12f, 17.5f)) { canvas.drawRect(5.4f, y - 1f, 6.6f, y + 1f, f); canvas.drawRect(17.4f, y - 1f, 18.6f, y + 1f, f) }
             }
             Kind.CHECK -> { path.moveTo(5f, 12.5f); path.lineTo(10f, 17.5f); path.lineTo(19f, 7f) }
+            Kind.CAMERA -> {
+                // thân máy + ống kính + nút chụp
+                canvas.drawRoundRect(RectF(3f, 7f, 21f, 19f), 2.5f, 2.5f, p)
+                canvas.drawCircle(12f, 13f, 3.6f, p)
+                path.moveTo(8f, 7f); path.lineTo(9.5f, 4.5f); path.lineTo(14.5f, 4.5f); path.lineTo(16f, 7f)
+            }
             Kind.FILTER -> { path.moveTo(4f, 5f); path.lineTo(20f, 5f); path.lineTo(14f, 12.5f); path.lineTo(14f, 19f); path.lineTo(10f, 17f); path.lineTo(10f, 12.5f); path.close() }
         }
         canvas.drawPath(path, p)

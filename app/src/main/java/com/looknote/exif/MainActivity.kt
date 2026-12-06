@@ -92,6 +92,8 @@ class MainActivity : Activity() {
             textSize = 10f; typeface = Film.mono; letterSpacing = 0.08f; setTextColor(Ui.accent); maxLines = 1
         })
         titleRow.addView(titleCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        titleRow.addView(Film.iconButton(this, IconDrawable.Kind.CAMERA, "Nối máy") { startActivity(Intent(this, TetherActivity::class.java)) },
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(50)).apply { rightMargin = dp(6) })
         titleRow.addView(Film.iconButton(this, IconDrawable.Kind.FILM, "Công thức") { startActivity(Intent(this, PresetActivity::class.java)) },
             LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(50)).apply { rightMargin = dp(6) })
         titleRow.addView(Film.iconButton(this, IconDrawable.Kind.SETTINGS, "Cài đặt") { startActivity(Intent(this, SettingsActivity::class.java)) },

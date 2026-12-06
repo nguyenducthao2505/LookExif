@@ -29,6 +29,7 @@ class EditActivity : Activity(), DevelopHost, AiHost {
     private lateinit var uri: Uri
     private lateinit var zoom: ZoomView
     private lateinit var body: LinearLayout
+    private lateinit var root: LinearLayout
     private lateinit var panelScroll: ScrollView
     private lateinit var histView: HistogramView
     private lateinit var summary: TextView
@@ -43,6 +44,7 @@ class EditActivity : Activity(), DevelopHost, AiHost {
     private lateinit var saveBtn: Button
     private lateinit var compareBtn: Button
     private lateinit var clipBtn: Button
+    private var histBig = false
     private lateinit var lookGrid: LookGrid
     private lateinit var expandBtn: Button
     private var panelBig = false
@@ -115,6 +117,8 @@ class EditActivity : Activity(), DevelopHost, AiHost {
     private lateinit var undoBtn: Button
     private lateinit var redoBtn: Button
     private lateinit var navBar: HorizontalScrollView
+    private lateinit var navCol: android.widget.ScrollView
+    private lateinit var navRow: LinearLayout
     private var tab = 0
     /** Ảnh xem trước trước bước Develop (để ống hút đọc màu). */
     private var preDev: IntArray? = null
@@ -152,7 +156,7 @@ class EditActivity : Activity(), DevelopHost, AiHost {
         if (u == null) { finish(); return }
         uri = u
 
-        val root = LinearLayout(this).apply {
+        root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(Ui.bg)
         }
@@ -170,6 +174,10 @@ class EditActivity : Activity(), DevelopHost, AiHost {
             textSize = 14f; typeface = Film.display; setTextColor(Ui.mute); maxLines = 1
             ellipsize = android.text.TextUtils.TruncateAt.MIDDLE
         }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        val narrow = resources.configuration.screenWidthDp < 600
+        val autoTop = Ui.button(this, if (narrow) "✨" else "✨ Tự động", false) { autoOneTap() }
+        autoTop.setTextColor(Ui.accent)
+        bar.addView(autoTop, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(38)).apply { rightMargin = dp(8) })
         undoBtn = Ui.button(this, "↶", false) { undo() }
         redoBtn = Ui.button(this, "↷", false) { redo() }
         for (bt in listOf(undoBtn, redoBtn)) {
@@ -177,7 +185,7 @@ class EditActivity : Activity(), DevelopHost, AiHost {
             bar.addView(bt, LinearLayout.LayoutParams(dp(42), dp(38)).apply { rightMargin = dp(6) })
         }
         undoBtn.setOnLongClickListener { Ui.toast(this, "Hoàn tác (còn ${undoStack.size + (if (pendingChange()) 1 else 0)} bước)"); true }
-        compareBtn = Ui.button(this, "◐ Trước/sau", false) { toggleCompare() }
+        compareBtn = Ui.button(this, if (narrow) "◐" else "◐ Trước/sau", false) { toggleCompare() }
         bar.addView(compareBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(38)).apply { rightMargin = dp(8) })
         saveBtn = Ui.button(this, "Xuất ảnh", true) { save() }
         saveBtn.background = Ui.rounded(this, Ui.accent, 20)
@@ -197,12 +205,20 @@ class EditActivity : Activity(), DevelopHost, AiHost {
         panelScroll.addView(panel)
 
         // công cụ xem
-        val viewRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        clipBtn = Ui.button(this, "Vùng cháy: Tắt", false) { toggleClip() }
-        viewRow.addView(clipBtn, LinearLayout.LayoutParams(0, dp(34), 1f))
-        panel.addView(viewRow)
+        // biểu đồ sáng thu gọn (chạm để mở to) + nút cảnh báo vùng cháy dạng biểu tượng
+        val viewRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
         histView = HistogramView(this)
-        panel.addView(histView, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(84)).apply { topMargin = dp(8) })
+        histView.setOnClickListener {
+            histBig = !histBig
+            histView.layoutParams = (histView.layoutParams as LinearLayout.LayoutParams).apply { height = dp(if (histBig) 96 else 44) }
+            histView.requestLayout()
+        }
+        viewRow.addView(histView, LinearLayout.LayoutParams(0, dp(44), 1f).apply { rightMargin = dp(6) })
+        clipBtn = Ui.button(this, "⚠", false) { toggleClip() }
+        clipBtn.textSize = 16f; clipBtn.setPadding(0, 0, 0, 0)
+        clipBtn.setOnLongClickListener { Ui.toast(this, "Hiện vùng cháy sáng / mất chi tiết tối trên ảnh"); true }
+        viewRow.addView(clipBtn, LinearLayout.LayoutParams(dp(44), dp(44)))
+        panel.addView(viewRow)
         val firstBasic = panel.childCount
         rawBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; visibility = android.view.View.GONE }
         panel.addView(rawBox)
@@ -261,7 +277,8 @@ class EditActivity : Activity(), DevelopHost, AiHost {
         panel.addView(fringeBar)
 
         // --- Da ---
-        panel.addView(sectionTitle("Da"))
+        val daStart = panel.childCount
+        panel.addView(sectionTitle("Da (mịn da, xóa mụn)"))
         faceInfo = small("Đang tìm khuôn mặt...")
         panel.addView(faceInfo)
         val skinRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
@@ -290,7 +307,9 @@ class EditActivity : Activity(), DevelopHost, AiHost {
         panel.addView(skinShot)
 
         // --- Màu ---
-        panel.addView(sectionTitle("Màu"))
+        val daEnd = panel.childCount
+        val colorStart = panel.childCount
+        panel.addView(sectionTitle("Gỡ màu lúc chụp"))
         invertBox = CheckBox(this).apply {
             text = "Đổi công thức (gỡ màu lúc chụp)"; setTextColor(Ui.ink); isEnabled = false
             setOnCheckedChangeListener { _, on -> invert = on; render() }
@@ -308,6 +327,8 @@ class EditActivity : Activity(), DevelopHost, AiHost {
         panel.addView(invBar)
         srcInfo = small("Đang đọc thông số lúc chụp...")
         panel.addView(srcInfo)
+        val recipeStart = panel.childCount
+        panel.addView(sectionTitle("Công thức màu"))
         // lưới ảnh xem trước: nhìn nhiều look cùng lúc
         expandBtn = Ui.button(this, "⤢ Mở rộng bảng chọn màu", false) { togglePanel() }
         panel.addView(expandBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(36)).apply { topMargin = dp(6) })
@@ -321,11 +342,22 @@ class EditActivity : Activity(), DevelopHost, AiHost {
         evLabel = label(); panel.addView(evLabel)
         evBar = slider(20, 10, onChange = { ev = (it - 10) / 10.0; updateLabels() })
         panel.addView(evBar)
+        val colorEnd = panel.childCount
 
         panel.addView(small("Lưu: " + (if (AppSettings.fullRes(this)) "đủ độ phân giải" else "khoảng 8MP") +
             ", JPEG ${AppSettings.quality(this)}. Đổi trong Cài đặt. Ảnh gốc luôn giữ nguyên.").apply { setPadding(dp(2), dp(12), 0, 0) })
 
         // ----- tab công cụ: Cơ bản (các mục trên) + Màu, Tông, Chi tiết, Ống kính, Layer, Style -----
+        // tách: Công thức màu (lưới + mức) lên trước rồi đến Gỡ màu lúc chụp; Da sang tab Chân dung
+        val lookBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val colorViews = (colorStart until colorEnd).map { panel.getChildAt(it) }
+        val recipeViews = colorViews.drop(recipeStart - colorStart)
+        val undoViews = colorViews.take(recipeStart - colorStart)
+        val daViews = (daStart until daEnd).map { panel.getChildAt(it) }
+        for (vw in colorViews + daViews) panel.removeView(vw)
+        for (vw in recipeViews + undoViews) lookBox.addView(vw)
+        val daBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        for (vw in daViews) daBox.addView(vw)
         val basicBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         while (panel.childCount > firstBasic) {
             val ch = panel.getChildAt(firstBasic)
@@ -336,29 +368,35 @@ class EditActivity : Activity(), DevelopHost, AiHost {
         aiPanel = AiPanel(this)
         aiPanel.build()
         // danh mục công cụ ở đáy màn hình (Ống kính gộp vào Chi tiết)
-        val names = listOf("✦" to "Bộ lọc", "◎" to "Cơ bản", "◑" to "Màu", "◐" to "Tông", "✧" to "Chi tiết", "▤" to "Layer", "✺" to "AI", "★" to "Style")
+        val names = listOf("◆" to "Công thức", "✦" to "Bộ lọc", "◎" to "Cơ bản", "◑" to "Màu", "◐" to "Tông", "✧" to "Chi tiết",
+            "▤" to "Layer", "✺" to "AI", "☺" to "Chân dung", "★" to "Style")
         val lensWrap = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; addView(dev.detail); addView(dev.lens) }
-        tabBoxes += dev.filters; tabBoxes += basicBox; tabBoxes += dev.color; tabBoxes += dev.tone; tabBoxes += lensWrap
-        tabBoxes += dev.layers; tabBoxes += aiPanel.box; tabBoxes += dev.styles
+        val portraitWrap = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; addView(daBox); addView(aiPanel.portrait) }
+        tabBoxes += lookBox; tabBoxes += dev.filters; tabBoxes += basicBox; tabBoxes += dev.color; tabBoxes += dev.tone; tabBoxes += lensWrap
+        tabBoxes += dev.layers; tabBoxes += aiPanel.box; tabBoxes += portraitWrap; tabBoxes += dev.styles
+        Lum.attach(lookBox, "look", true); Lum.attach(daBox, "da", true); Lum.attach(aiPanel.portrait, "portrait")
         Lum.attach(basicBox, "basic"); Lum.attach(dev.color, "color"); Lum.attach(dev.tone, "tone")
         Lum.attach(dev.detail, "detail"); Lum.attach(dev.lens, "lens"); Lum.attach(dev.layers, "layers", true)
         Lum.attach(aiPanel.box, "ai"); Lum.attach(dev.styles, "styles", true); Lum.attach(dev.filters, "filters", true)
         Lum.attach(rawBox, "raw", true)
-        val navRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_HORIZONTAL }
+        navRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_HORIZONTAL }
         navBar = HorizontalScrollView(this).apply {
-            isHorizontalScrollBarEnabled = false; isFillViewport = true; addView(navRow)
+            isHorizontalScrollBarEnabled = false; isFillViewport = true
             setBackgroundColor(Ui.card); setPadding(dp(4), dp(4), dp(4), dp(6))
+        }
+        navCol = android.widget.ScrollView(this).apply {
+            isVerticalScrollBarEnabled = false; isFillViewport = true
+            setBackgroundColor(Ui.card); setPadding(dp(2), dp(6), dp(2), dp(6))
         }
         names.forEachIndexed { i, (ic, n) ->
             val item = Lum.navItem(this, ic, n) { selectTab(i) }
             navItems += item
-            navRow.addView(item, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { rightMargin = dp(2) })
+            navRow.addView(item)
         }
         for (bx in tabBoxes) panel.addView(bx)
-        selectTab(1)
+        selectTab(0)
 
         applyLayout()
-        root.addView(navBar)
         setContentView(root)
         updateLabels()
         styleChips()
@@ -373,15 +411,34 @@ class EditActivity : Activity(), DevelopHost, AiHost {
             override fun onStartTrackingTouch(s: SeekBar?) {}
             override fun onStopTrackingTouch(s: SeekBar?) { if (onStop != null) onStop() else render() }
         })
+        val sb = this
+        Lum.bind(this, start) { p -> sb.progress = p; if (onStop != null) onStop() else render() }
+    }
+
+    /** Thanh danh mục: màn ngang = cột dọc sát bảng công cụ; màn dọc = hàng ngang ở đáy. */
+    private fun placeNav(landscape: Boolean) {
+        (navRow.parent as? ViewGroup)?.removeView(navRow)
+        (navBar.parent as? ViewGroup)?.removeView(navBar)
+        (navCol.parent as? ViewGroup)?.removeView(navCol)
+        navRow.orientation = if (landscape) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
+        navRow.gravity = if (landscape) Gravity.CENTER_HORIZONTAL else Gravity.CENTER_HORIZONTAL
+        for (it in navItems) it.layoutParams = LinearLayout.LayoutParams(
+            if (landscape) dp(76) else ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            if (landscape) bottomMargin = dp(2) else rightMargin = dp(2)
+        }
+        if (landscape) navCol.addView(navRow) else { navBar.addView(navRow); root.addView(navBar) }
     }
 
     private fun applyLayout() {
         body.removeAllViews()
-        if (resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE) {
+        val landscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+        if (::navRow.isInitialized) placeNav(landscape)
+        if (landscape) {
             body.orientation = LinearLayout.HORIZONTAL
             body.addView(zoom, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f).apply {
                 leftMargin = dp(8); bottomMargin = dp(8)
             })
+            if (::navCol.isInitialized) body.addView(navCol, LinearLayout.LayoutParams(dp(80), ViewGroup.LayoutParams.MATCH_PARENT).apply { leftMargin = dp(6) })
             val wide = resources.configuration.screenWidthDp >= 900
             if (panelBig) body.addView(panelScroll, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1.4f))
             else body.addView(panelScroll, LinearLayout.LayoutParams(dp(if (wide) 420 else 340), ViewGroup.LayoutParams.MATCH_PARENT))
@@ -491,7 +548,6 @@ class EditActivity : Activity(), DevelopHost, AiHost {
 
     private fun toggleCompare() {
         compareOn = !compareOn
-        compareBtn.text = "◐ Trước/sau"
         Film.paintChip(this, compareBtn, compareOn)
         zoom.setCompare(if (compareOn && processed != null) croppedBase() else null)
     }
@@ -499,7 +555,7 @@ class EditActivity : Activity(), DevelopHost, AiHost {
     private fun toggleClip() {
         clipOn = !clipOn
         if (clipOn && skinMapOn) { skinMapOn = false; mapBtn.text = "Bản đồ da: Tắt" }
-        clipBtn.text = if (clipOn) "Vùng cháy: Bật" else "Vùng cháy: Tắt"
+        Film.paintChip(this, clipBtn, clipOn)
         refreshClip(shownBmp ?: base)
     }
 
@@ -618,13 +674,13 @@ class EditActivity : Activity(), DevelopHost, AiHost {
     // ================================================================ Develop
 
     private fun selectTab(i: Int) {
-        if (tab == 5 && i != 5) { dev.stopDrawing(); showMask(-1) }
-        if (tab == 6 && i != 6 && zoom.penMode) { eraseMode(false, eraseSize); aiPanel.build() }
+        if (tab == 6 && i != 6) { dev.stopDrawing(); showMask(-1) }
+        if ((tab == 7 || tab == 8) && i != 7 && i != 8 && zoom.penMode) { eraseMode(false, eraseSize); aiPanel.build() }
         tab = i
         tabBoxes.forEachIndexed { k, v -> v.visibility = if (k == i) android.view.View.VISIBLE else android.view.View.GONE }
         navItems.forEachIndexed { k, b -> Lum.paintNav(b, k == i) }
-        if (i == 7) dev.buildStyles()
-        if (i == 0) dev.buildFilters()
+        if (i == 9) dev.buildStyles()
+        if (i == 1) dev.buildFilters()
         panelScroll.scrollTo(0, 0)
     }
 
@@ -1035,7 +1091,7 @@ class EditActivity : Activity(), DevelopHost, AiHost {
         if (m == null) { Ui.toast(this, "Chưa có bản đồ da (không thấy người hoặc đang dựng)"); return }
         skinMapOn = !skinMapOn
         mapBtn.text = if (skinMapOn) "Bản đồ da: Bật" else "Bản đồ da: Tắt"
-        if (skinMapOn && clipOn) { clipOn = false; clipBtn.text = "Vùng cháy: Tắt" }
+        if (skinMapOn && clipOn) { clipOn = false; Film.paintChip(this, clipBtn, false) }
         refreshClip(shownBmp ?: base)
     }
 
@@ -1136,7 +1192,30 @@ class EditActivity : Activity(), DevelopHost, AiHost {
         restore(next)
     }
 
+    /** Chấm báo trên thanh danh mục: tab nào đã có chỉnh sửa. */
+    private fun updateTabDots() {
+        if (navItems.size < 10 || !::dev.isInitialized) return
+        val p = dev.p; val o = ai
+        fun id(c: FloatArray) = c.contentEquals(Curves.ID)
+        val on = booleanArrayOf(
+            selected >= 0 || invert || strength != 100 || ev != 0.0,
+            p.filterId.isNotEmpty(),
+            !crop.isIdentity || light > 0 || skinTone > 0 || refAmount > 0 || defringe > 0,
+            p.cb.any { it != 0f } || p.colors.isNotEmpty() || p.skin != null || p.saturation != 0 || p.vibrance != 0 || p.temp != 0 || p.tint != 0,
+            p.exposure != 0f || p.contrast != 0 || p.brightness != 0 || p.highlight != 0 || p.shadow != 0 || p.white != 0 || p.black != 0 ||
+                p.lvIn0 != 0 || p.lvIn1 != 255 || p.lvGamma != 1f || p.lvOut0 != 0 || p.lvOut1 != 255 ||
+                !id(p.curveRgb) || !id(p.curveLuma) || !id(p.curveR) || !id(p.curveG) || !id(p.curveB) ||
+                p.clarity != 0 || p.structure != 0 || p.dehaze != 0,
+            p.sharpen != 0 || p.nrLuma != 0 || p.nrColor != 0 || p.grain != 0 || p.vignette != 0 || p.distortion != 0 || p.keystoneV != 0 || p.keystoneH != 0,
+            p.layers.isNotEmpty(),
+            o.denoise > 0 || o.erases.isNotEmpty() || o.bokeh > 0 || o.relight > 0 || o.relightBg > 0 || o.sky > 0 || o.restore > 0,
+            smooth > 0 || blemish || o.faceOn || o.poseOn || o.hair > 0 || o.hairShine > 0,
+            false)
+        navItems.forEachIndexed { i, it -> Lum.setDot(it, on.getOrElse(i) { false }) }
+    }
+
     private fun updateUndoButtons() {
+        updateTabDots()
         if (!::undoBtn.isInitialized) return
         undoBtn.alpha = if (undoStack.isNotEmpty() || pendingChange()) 1f else 0.35f
         redoBtn.alpha = if (redoStack.isNotEmpty()) 1f else 0.35f

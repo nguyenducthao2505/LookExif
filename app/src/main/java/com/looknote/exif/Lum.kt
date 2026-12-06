@@ -30,9 +30,34 @@ object Lum {
             text = title
             textSize = 15f; typeface = Film.display; setTextColor(Ui.ink)
         }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        if (chevron) row.addView(TextView(c).apply { text = "▸"; textSize = 16f; setTextColor(Ui.mute); tag = "chev" })
+        if (chevron) {
+            // 👁 tắt / bật tạm cả nhóm để so sánh, ↺ đặt lại nhóm (chỉ hiện khi nhóm có thanh trượt)
+            for ((icon, tg) in listOf("👁" to "eye", "↺" to "reset")) row.addView(TextView(c).apply {
+                text = icon; textSize = 15f; setTextColor(Ui.mute); tag = tg; visibility = View.GONE
+                setPadding(Ui.dp(c, 10), Ui.dp(c, 2), Ui.dp(c, 10), Ui.dp(c, 2))
+            })
+            row.addView(TextView(c).apply { text = "▸"; textSize = 16f; setTextColor(Ui.mute); tag = "chev"; setPadding(Ui.dp(c, 6), 0, 0, 0) })
+        }
         return row
     }
+
+    // ---------------- thanh trượt: giá trị mặc định & thao tác đặt lại ----------------
+    class Binding(val def: Int, val apply: (Int) -> Unit)
+    private const val BIND_TAG = 0x4c756d02
+
+    /** Ghi giá trị mặc định cho thanh trượt: chạm đúp để về mặc định; dùng cho ↺ và 👁 của nhóm. */
+    fun bind(sb: SeekBar, def: Int, apply: (Int) -> Unit) { sb.setTag(BIND_TAG, Binding(def, apply)) }
+    private fun binding(sb: SeekBar) = sb.getTag(BIND_TAG) as? Binding
+
+    private fun seeks(v: View, out: MutableList<SeekBar>) {
+        when (v) {
+            is SeekBar -> out += v
+            is ViewGroup -> for (i in 0 until v.childCount) seeks(v.getChildAt(i), out)
+        }
+    }
+
+    /** Giá trị đã lưu khi tạm tắt nhóm bằng 👁. */
+    private val hidden = HashMap<String, List<Pair<Binding, Int>>>()
 
     private val open = HashMap<String, Boolean>()
     private val openAll = HashSet<String>()
@@ -56,6 +81,16 @@ object Lum {
     fun refresh(box: LinearLayout, id: String) {
         var cur: String? = null
         var first = true
+        // các thanh trượt theo từng nhóm
+        val sectionSeeks = HashMap<String, MutableList<SeekBar>>()
+        run {
+            var k: String? = null
+            for (i in 0 until box.childCount) {
+                val v = box.getChildAt(i); val t = v.tag as? String
+                if (t != null && t.startsWith(TAG)) { k = id + "/" + t.removePrefix(TAG); continue }
+                k?.let { kk -> seeks(v, sectionSeeks.getOrPut(kk) { ArrayList() }) }
+            }
+        }
         for (i in 0 until box.childCount) {
             val v = box.getChildAt(i)
             val t = v.tag as? String
@@ -65,9 +100,40 @@ object Lum {
                 first = false
                 cur = key
                 val isOpen = open[key] == true
+                val bound = (sectionSeeks[key] ?: emptyList<SeekBar>()).mapNotNull { sb -> binding(sb)?.let { sb to it } }
+                val off = hidden.containsKey(key)
                 (v as? ViewGroup)?.let { g ->
-                    for (k in 0 until g.childCount) (g.getChildAt(k) as? TextView)?.takeIf { it.tag == "chev" }?.text = if (isOpen) "▾" else "▸"
+                    for (k in 0 until g.childCount) {
+                        val tv = g.getChildAt(k) as? TextView ?: continue
+                        when (tv.tag) {
+                            "chev" -> tv.text = if (isOpen) "▾" else "▸"
+                            "reset" -> {
+                                tv.visibility = if (bound.isNotEmpty()) View.VISIBLE else View.GONE
+                                tv.setOnClickListener {
+                                    hidden.remove(key)
+                                    for ((sb, b) in bound) if (sb.progress != b.def) b.apply(b.def)
+                                    refresh(box, id)
+                                }
+                            }
+                            "eye" -> {
+                                tv.visibility = if (bound.isNotEmpty()) View.VISIBLE else View.GONE
+                                tv.text = if (off) "🚫" else "👁"
+                                tv.setOnClickListener {
+                                    val saved = hidden.remove(key)
+                                    if (saved != null) {
+                                        // bật lại: trả các giá trị đã lưu
+                                        for ((b, p) in saved) b.apply(p)
+                                    } else {
+                                        val keep = bound.filter { (sb, b) -> sb.progress != b.def }.map { (sb, b) -> b to sb.progress }
+                                        if (keep.isNotEmpty()) { hidden[key] = keep; for ((b, _) in keep) b.apply(b.def) }
+                                    }
+                                    refresh(box, id)
+                                }
+                            }
+                        }
+                    }
                 }
+                (v.getChildAt0() as? TextView)?.alpha = if (off) 0.5f else 1f
                 v.setOnClickListener { open[key] = !(open[key] ?: false); refresh(box, id) }
                 continue
             }
@@ -84,8 +150,19 @@ object Lum {
         }
     }
 
+    private fun View.getChildAt0(): View? = (this as? ViewGroup)?.takeIf { it.childCount > 0 }?.getChildAt(0)
+
     fun styleSeek(s: SeekBar) {
         if (s.getTag(R_TAG) == true) return
+        // chạm đúp lên thanh trượt: về giá trị mặc định
+        val gd = android.view.GestureDetector(s.context, object : android.view.GestureDetector.SimpleOnGestureListener() {
+            override fun onDoubleTap(e: android.view.MotionEvent): Boolean {
+                val b = binding(s) ?: return false
+                b.apply(b.def)
+                return true
+            }
+        })
+        s.setOnTouchListener { _, e -> gd.onTouchEvent(e); false }
         val c = s.context
         val h = Ui.dp(c, 3)
         val bg = GradientDrawable().apply { setColor(Color.parseColor("#3A3D44")); setCornerRadius(h.toFloat()); setSize(0, h) }
@@ -113,10 +190,16 @@ object Lum {
             setOnClickListener { onClick() }
             addView(TextView(c).apply { text = icon; textSize = 19f; gravity = Gravity.CENTER; tag = "icon" })
             addView(TextView(c).apply { text = label; textSize = 10.5f; gravity = Gravity.CENTER; typeface = Film.display; tag = "label" })
+            addView(TextView(c).apply { text = "●"; textSize = 7f; gravity = Gravity.CENTER; tag = "dot"; visibility = View.INVISIBLE })
         }
 
+    /** Chấm báo tab đã có chỉnh sửa. */
+    fun setDot(item: LinearLayout, on: Boolean) {
+        for (i in 0 until item.childCount) (item.getChildAt(i) as? TextView)?.takeIf { it.tag == "dot" }?.visibility = if (on) View.VISIBLE else View.INVISIBLE
+    }
+
     fun paintNav(item: LinearLayout, on: Boolean) {
-        for (i in 0 until item.childCount) (item.getChildAt(i) as? TextView)?.setTextColor(if (on) Ui.accent else Ui.mute)
+        for (i in 0 until item.childCount) (item.getChildAt(i) as? TextView)?.let { t -> t.setTextColor(if (on || t.tag == "dot") Ui.accent else Ui.mute) }
         item.background = if (on) GradientDrawable().apply { setColor(Ui.accentSoft); setCornerRadius(Ui.dp(item.context, 12).toFloat()) } else null
     }
 }

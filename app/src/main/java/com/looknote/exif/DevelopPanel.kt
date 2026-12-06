@@ -104,6 +104,7 @@ class DevelopPanel(private val host: DevelopHost) {
                 override fun onStopTrackingTouch(s: SeekBar?) { onSet(min + (s?.progress ?: 0) * step) }
             })
         }
+        Lum.bind(sb, ((def - min) / step).roundToInt().coerceIn(0, steps)) { pr -> sb.progress = pr; show(min + pr * step); onSet(min + pr * step) }
         lab.setOnClickListener(object : View.OnClickListener {
             var last = 0L
             override fun onClick(v: View?) {
@@ -219,7 +220,7 @@ class DevelopPanel(private val host: DevelopHost) {
     private fun buildColor() {
         val v = color; v.removeAllViews()
         // Color Balance
-        v.addView(title("Color Balance"))
+        v.addView(title("Cân bằng màu"))
         v.addView(note("Kéo điểm trong vòng màu để nhuộm vùng chọn; chạm đúp vòng để đặt lại."))
         val zones = listOf("Chung", "Vùng tối", "Trung tính", "Vùng sáng")
         chipRow(v, zones, cbZone) { cbZone = it; buildColor() }
@@ -233,7 +234,7 @@ class DevelopPanel(private val host: DevelopHost) {
         }
 
         // Color Editor
-        v.addView(title("Color Editor"))
+        v.addView(title("Chỉnh từng màu"))
         v.addView(note("Chọn dải màu (hoặc dùng ống hút chạm lên ảnh), rồi đổi tông / độ đậm / độ sáng chỉ cho dải đó."))
         val list = colorList()
         if (colorSel >= list.size) colorSel = 0
@@ -251,7 +252,7 @@ class DevelopPanel(private val host: DevelopHost) {
         }
         val a = list[colorSel]
         v.addView(swatch(a.hue))
-        slider(v, "Tông (Hue)", -30f, 30f, a.dHue) { x -> setColor(colorSel, a.copy(dHue = x)) }
+        slider(v, "Sắc độ", -30f, 30f, a.dHue) { x -> setColor(colorSel, a.copy(dHue = x)) }
         slider(v, "Độ đậm", -100f, 100f, a.dSat) { x -> setColor(colorSel, a.copy(dSat = x)) }
         slider(v, "Độ sáng", -100f, 100f, a.dLight) { x -> setColor(colorSel, a.copy(dLight = x)) }
         slider(v, "Độ rộng dải", 6f, 60f, a.width, def = 25f, fmt = { "${it.roundToInt()}°" }) { x -> setColor(colorSel, a.copy(width = x)) }
@@ -261,7 +262,7 @@ class DevelopPanel(private val host: DevelopHost) {
             })
 
         // Skin Tone
-        v.addView(title("Skin Tone"))
+        v.addView(title("Màu da"))
         v.addView(note("Chọn màu da (tự động theo khuôn mặt hoặc ống hút), rồi làm đều: các vết ửng đỏ, vàng, loang sáng tối được kéo về cùng một màu da."))
         val sk = p.skin ?: SkinToneAdj()
         buttons(v, "Lấy da tự động" to {
@@ -282,10 +283,10 @@ class DevelopPanel(private val host: DevelopHost) {
 
         // Bão hòa, cân bằng trắng tinh
         v.addView(title("Độ bão hòa & cân bằng trắng"))
-        slider(v, "Saturation", -100f, 100f, p.saturation.toFloat()) { x -> update(p.copy(saturation = x.roundToInt())) }
-        slider(v, "Vibrance", -100f, 100f, p.vibrance.toFloat()) { x -> update(p.copy(vibrance = x.roundToInt())) }
+        slider(v, "Độ bão hòa", -100f, 100f, p.saturation.toFloat()) { x -> update(p.copy(saturation = x.roundToInt())) }
+        slider(v, "Độ rực", -100f, 100f, p.vibrance.toFloat()) { x -> update(p.copy(vibrance = x.roundToInt())) }
         slider(v, "Nhiệt độ (ấm / lạnh)", -100f, 100f, p.temp.toFloat()) { x -> update(p.copy(temp = x.roundToInt())) }
-        slider(v, "Tint (lục / hồng)", -100f, 100f, p.tint.toFloat()) { x -> update(p.copy(tint = x.roundToInt())) }
+        slider(v, "Sắc (lục / hồng)", -100f, 100f, p.tint.toFloat()) { x -> update(p.copy(tint = x.roundToInt())) }
     }
 
     private fun labColor(L: Double, a: Double, b: Double): Int {
@@ -310,32 +311,32 @@ class DevelopPanel(private val host: DevelopHost) {
 
     private fun buildTone() {
         val v = tone; v.removeAllViews()
-        v.addView(title("Exposure"))
+        v.addView(title("Phơi sáng"))
         slider(v, "Phơi sáng", -3f, 3f, p.exposure, 0.05f, fmt = { (if (it > 0) "+" else "") + PhotoInfoBuilder.fmt(it.toDouble(), 2) + " EV" }) { x -> update(p.copy(exposure = x)) }
-        slider(v, "Contrast", -100f, 100f, p.contrast.toFloat()) { x -> update(p.copy(contrast = x.roundToInt())) }
-        slider(v, "Brightness", -100f, 100f, p.brightness.toFloat()) { x -> update(p.copy(brightness = x.roundToInt())) }
+        slider(v, "Tương phản", -100f, 100f, p.contrast.toFloat()) { x -> update(p.copy(contrast = x.roundToInt())) }
+        slider(v, "Độ sáng", -100f, 100f, p.brightness.toFloat()) { x -> update(p.copy(brightness = x.roundToInt())) }
 
-        v.addView(title("High Dynamic Range"))
-        slider(v, "Highlight (cứu vùng sáng)", -100f, 100f, p.highlight.toFloat()) { x -> update(p.copy(highlight = x.roundToInt())) }
-        slider(v, "Shadow (mở vùng tối)", -100f, 100f, p.shadow.toFloat()) { x -> update(p.copy(shadow = x.roundToInt())) }
-        slider(v, "White", -100f, 100f, p.white.toFloat()) { x -> update(p.copy(white = x.roundToInt())) }
-        slider(v, "Black", -100f, 100f, p.black.toFloat()) { x -> update(p.copy(black = x.roundToInt())) }
+        v.addView(title("Dải sáng rộng (HDR)"))
+        slider(v, "Vùng sáng (cứu chi tiết)", -100f, 100f, p.highlight.toFloat()) { x -> update(p.copy(highlight = x.roundToInt())) }
+        slider(v, "Vùng tối (mở chi tiết)", -100f, 100f, p.shadow.toFloat()) { x -> update(p.copy(shadow = x.roundToInt())) }
+        slider(v, "Điểm trắng", -100f, 100f, p.white.toFloat()) { x -> update(p.copy(white = x.roundToInt())) }
+        slider(v, "Điểm đen", -100f, 100f, p.black.toFloat()) { x -> update(p.copy(black = x.roundToInt())) }
 
-        v.addView(title("Clarity"))
-        slider(v, "Clarity", -100f, 100f, p.clarity.toFloat()) { x -> update(p.copy(clarity = x.roundToInt())) }
-        slider(v, "Structure", -100f, 100f, p.structure.toFloat()) { x -> update(p.copy(structure = x.roundToInt())) }
-        slider(v, "Dehaze (khử sương)", -100f, 100f, p.dehaze.toFloat()) { x -> update(p.copy(dehaze = x.roundToInt())) }
+        v.addView(title("Độ trong & chi tiết"))
+        slider(v, "Độ trong", -100f, 100f, p.clarity.toFloat()) { x -> update(p.copy(clarity = x.roundToInt())) }
+        slider(v, "Cấu trúc", -100f, 100f, p.structure.toFloat()) { x -> update(p.copy(structure = x.roundToInt())) }
+        slider(v, "Khử sương", -100f, 100f, p.dehaze.toFloat()) { x -> update(p.copy(dehaze = x.roundToInt())) }
 
-        v.addView(title("Levels"))
+        v.addView(title("Mức sáng (Levels)"))
         slider(v, "Điểm đen vào", 0f, 120f, p.lvIn0.toFloat()) { x -> update(p.copy(lvIn0 = x.roundToInt())) }
         slider(v, "Điểm trắng vào", 135f, 255f, p.lvIn1.toFloat(), def = 255f, fmt = { "${it.roundToInt()}" }) { x -> update(p.copy(lvIn1 = x.roundToInt())) }
         slider(v, "Trung tính (gamma)", 0.3f, 3f, p.lvGamma, 0.01f, def = 1f, fmt = { PhotoInfoBuilder.fmt(it.toDouble(), 2) }) { x -> update(p.copy(lvGamma = x)) }
         slider(v, "Đen ra", 0f, 120f, p.lvOut0.toFloat()) { x -> update(p.copy(lvOut0 = x.roundToInt())) }
         slider(v, "Trắng ra", 135f, 255f, p.lvOut1.toFloat(), def = 255f, fmt = { "${it.roundToInt()}" }) { x -> update(p.copy(lvOut1 = x.roundToInt())) }
 
-        v.addView(title("Curve"))
+        v.addView(title("Đường cong"))
         v.addView(note("Chạm để thêm điểm, kéo để chỉnh, chạm đúp một điểm để xóa."))
-        val chs = listOf("RGB", "Luma", "R", "G", "B")
+        val chs = listOf("RGB", "Độ sáng", "Đỏ", "Lục", "Lam")
         chipRow(v, chs, curveCh) { curveCh = it; buildTone() }
         val cur = when (curveCh) { 0 -> p.curveRgb; 1 -> p.curveLuma; 2 -> p.curveR; 3 -> p.curveG; else -> p.curveB }
         val col = when (curveCh) { 2 -> Color.rgb(255, 90, 90); 3 -> Color.rgb(90, 220, 110); 4 -> Color.rgb(100, 150, 255); else -> Ui.ink }
@@ -360,19 +361,19 @@ class DevelopPanel(private val host: DevelopHost) {
 
     private fun buildDetail() {
         val v = detail; v.removeAllViews()
-        v.addView(title("Sharpening"))
+        v.addView(title("Làm nét"))
         slider(v, "Mức nét", 0f, 100f, p.sharpen.toFloat()) { x -> update(p.copy(sharpen = x.roundToInt())) }
         slider(v, "Bán kính", 0.3f, 3f, p.sharpRadius, 0.1f, def = 1f, fmt = { PhotoInfoBuilder.fmt(it.toDouble(), 1) + " px" }) { x -> update(p.copy(sharpRadius = x)) }
         slider(v, "Ngưỡng", 0f, 20f, p.sharpThreshold.toFloat(), def = 1f, fmt = { "${it.roundToInt()}" }) { x -> update(p.copy(sharpThreshold = x.roundToInt())) }
         v.addView(note("Nét chỉ tác động lên độ sáng, có hãm quầng sáng ở cạnh mạnh. Xem ở 100% (chạm đúp ảnh) để đánh giá."))
-        v.addView(title("Noise Reduction"))
+        v.addView(title("Giảm nhiễu"))
         slider(v, "Nhiễu sáng", 0f, 100f, p.nrLuma.toFloat()) { x -> update(p.copy(nrLuma = x.roundToInt())) }
         slider(v, "Nhiễu màu", 0f, 100f, p.nrColor.toFloat()) { x -> update(p.copy(nrColor = x.roundToInt())) }
-        v.addView(title("Film Grain"))
-        slider(v, "Hạt film", 0f, 100f, p.grain.toFloat()) { x -> update(p.copy(grain = x.roundToInt())) }
+        v.addView(title("Hạt phim"))
+        slider(v, "Hạt phim", 0f, 100f, p.grain.toFloat()) { x -> update(p.copy(grain = x.roundToInt())) }
         slider(v, "Cỡ hạt", 0f, 100f, p.grainSize.toFloat(), def = 30f, fmt = { "${it.roundToInt()}" }) { x -> update(p.copy(grainSize = x.roundToInt())) }
-        v.addView(title("Vignetting"))
-        slider(v, "Vignette (− tối góc / + sáng góc)", -100f, 100f, p.vignette.toFloat()) { x -> update(p.copy(vignette = x.roundToInt())) }
+        v.addView(title("Tối góc"))
+        slider(v, "Tối góc (− tối / + sáng)", -100f, 100f, p.vignette.toFloat()) { x -> update(p.copy(vignette = x.roundToInt())) }
         v.addView(note("Vignette tính theo khung đã cắt."))
     }
 
@@ -380,9 +381,9 @@ class DevelopPanel(private val host: DevelopHost) {
 
     private fun buildLens() {
         val v = lens; v.removeAllViews()
-        v.addView(title("Lens Correction"))
+        v.addView(title("Sửa ống kính"))
         slider(v, "Méo (− gối / + thùng)", -100f, 100f, p.distortion.toFloat()) { x -> update(p.copy(distortion = x.roundToInt())) }
-        v.addView(title("Keystone"))
+        v.addView(title("Nắn phối cảnh"))
         slider(v, "Dọc (chỉnh nhà / cột bị ngả)", -100f, 100f, p.keystoneV.toFloat()) { x -> update(p.copy(keystoneV = x.roundToInt())) }
         slider(v, "Ngang", -100f, 100f, p.keystoneH.toFloat()) { x -> update(p.copy(keystoneH = x.roundToInt())) }
         v.addView(note("Ảnh tự phóng nhẹ để ẩn phần trống ở mép. Ảnh JPEG của A7C II đã được máy sửa méo ống kính; dùng mục này cho hiệu ứng hoặc ống kính ngoài. Xóa viền tím nằm ở tab Cơ bản."))
@@ -520,14 +521,14 @@ class DevelopPanel(private val host: DevelopHost) {
         fun setDev(nd: DevelopParams) = setLayer(li, p.layers[li].copy(dev = nd))
         slider(v, "Độ mờ layer", 0f, 100f, L.opacity.toFloat(), def = 100f, fmt = { "${it.roundToInt()}%" }) { x -> setLayer(li, p.layers[li].copy(opacity = x.roundToInt())) }
         slider(v, "Phơi sáng", -3f, 3f, d.exposure, 0.05f, fmt = { (if (it > 0) "+" else "") + PhotoInfoBuilder.fmt(it.toDouble(), 2) + " EV" }) { x -> setDev(p.layers[li].dev.copy(exposure = x)) }
-        slider(v, "Contrast", -100f, 100f, d.contrast.toFloat()) { x -> setDev(p.layers[li].dev.copy(contrast = x.roundToInt())) }
-        slider(v, "Brightness", -100f, 100f, d.brightness.toFloat()) { x -> setDev(p.layers[li].dev.copy(brightness = x.roundToInt())) }
-        slider(v, "Highlight", -100f, 100f, d.highlight.toFloat()) { x -> setDev(p.layers[li].dev.copy(highlight = x.roundToInt())) }
-        slider(v, "Shadow", -100f, 100f, d.shadow.toFloat()) { x -> setDev(p.layers[li].dev.copy(shadow = x.roundToInt())) }
-        slider(v, "Clarity", -100f, 100f, d.clarity.toFloat()) { x -> setDev(p.layers[li].dev.copy(clarity = x.roundToInt())) }
-        slider(v, "Saturation", -100f, 100f, d.saturation.toFloat()) { x -> setDev(p.layers[li].dev.copy(saturation = x.roundToInt())) }
+        slider(v, "Tương phản", -100f, 100f, d.contrast.toFloat()) { x -> setDev(p.layers[li].dev.copy(contrast = x.roundToInt())) }
+        slider(v, "Độ sáng", -100f, 100f, d.brightness.toFloat()) { x -> setDev(p.layers[li].dev.copy(brightness = x.roundToInt())) }
+        slider(v, "Vùng sáng", -100f, 100f, d.highlight.toFloat()) { x -> setDev(p.layers[li].dev.copy(highlight = x.roundToInt())) }
+        slider(v, "Vùng tối", -100f, 100f, d.shadow.toFloat()) { x -> setDev(p.layers[li].dev.copy(shadow = x.roundToInt())) }
+        slider(v, "Độ trong", -100f, 100f, d.clarity.toFloat()) { x -> setDev(p.layers[li].dev.copy(clarity = x.roundToInt())) }
+        slider(v, "Độ bão hòa", -100f, 100f, d.saturation.toFloat()) { x -> setDev(p.layers[li].dev.copy(saturation = x.roundToInt())) }
         slider(v, "Nhiệt độ", -100f, 100f, d.temp.toFloat()) { x -> setDev(p.layers[li].dev.copy(temp = x.roundToInt())) }
-        slider(v, "Tint", -100f, 100f, d.tint.toFloat()) { x -> setDev(p.layers[li].dev.copy(tint = x.roundToInt())) }
+        slider(v, "Sắc lục / hồng", -100f, 100f, d.tint.toFloat()) { x -> setDev(p.layers[li].dev.copy(tint = x.roundToInt())) }
         v.addView(note("Nhuộm màu trong layer (Color Balance):"))
         val wheel = WheelView(c, d.cb[0], d.cb[1]) { hue, amt ->
             val cb = p.layers[li].dev.cb.copyOf(); cb[0] = hue; cb[1] = amt; setDev(p.layers[li].dev.copy(cb = cb))
@@ -613,7 +614,7 @@ class DevelopPanel(private val host: DevelopHost) {
 
     fun buildStyles() {
         val v = styles; v.removeAllViews()
-        v.addView(title("Styles"))
+        v.addView(title("Kiểu chỉnh đã lưu (Style)"))
         v.addView(note("Style lưu toàn bộ chỉnh sửa (công thức màu, da, tự động, màu, tông, chi tiết, layer...) để áp nhanh cho ảnh khác hoặc khi chỉnh hàng loạt. Không gồm khung cắt."))
         buttons(v, "＋ Lưu Style hiện tại" to {
             val e = EditText(c).apply { hint = "Tên Style" }
